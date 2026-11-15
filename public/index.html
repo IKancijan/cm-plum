@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Heat Pump Dashboard</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="top">
+      <div>
+        <h1 id="title">Heat pump</h1>
+        <p class="sub" id="subtitle">Connecting…</p>
+      </div>
+      <div class="status" id="status" data-state="connecting">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="statusText">Connecting</span>
+      </div>
+    </header>
+
+    <div class="banner" id="alarmBanner" role="alert" hidden></div>
+    <div class="banner warn" id="offlineBanner" role="status" hidden></div>
+
+    <section class="tiles" aria-label="Current readings">
+      <article class="tile">
+        <h2>Outdoor</h2>
+        <div class="big" data-k="outdoor">—</div>
+        <p class="meta" id="outdoorRange"></p>
+      </article>
+
+      <article class="tile">
+        <h2>Hot water</h2>
+        <div class="big" data-k="dhw">—</div>
+        <div class="bar" aria-hidden="true"><span id="dhwBar"></span></div>
+        <p class="meta" id="dhwMeta"></p>
+      </article>
+
+      <article class="tile">
+        <h2>Buffer tank</h2>
+        <div class="big" data-k="buffer">—</div>
+        <div class="bar" aria-hidden="true"><span id="bufferBar"></span></div>
+        <p class="meta" id="bufferMeta"></p>
+      </article>
+
+      <article class="tile">
+        <h2>Heat pump</h2>
+        <div class="big state" data-k="hp">—</div>
+        <p class="meta" id="hpMeta"></p>
+      </article>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Heating circuits</h2>
+      </div>
+      <div class="circuits" id="circuits"></div>
+      <p class="meta" id="circuitsIdle"></p>
+    </section>
+
+    <section class="card stops" aria-labelledby="stopsTitle">
+      <div class="card-head">
+        <h2 id="stopsTitle">Compressor cycles</h2>
+        <span class="stops-now" id="stopsNow"></span>
+      </div>
+      <p class="meta stops-sub">What started and stopped the compressor, worked out from the readings just before each start and stop. The controller itself doesn't report the reason.</p>
+      <ul id="stopsList"></ul>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Heat pump details</h2>
+        <span class="meta">Inferred from behaviour; the controller doesn't name these values</span>
+      </div>
+      <div class="stats" id="hpDetails"></div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <h2>Temperature trend</h2>
+        <div class="controls">
+          <span class="meta">Limits</span>
+          <div class="seg" id="limitSeg" role="group" aria-label="Show limits for"></div>
+          <div class="seg" role="group" aria-label="Time range">
+            <button type="button" data-range="1">1 h</button>
+            <button type="button" data-range="6">6 h</button>
+            <button type="button" data-range="24">24 h</button>
+          </div>
+        </div>
+      </div>
+      <div class="legend" id="legend"></div>
+      <div class="charts" id="charts" tabindex="0" aria-label="Temperature and compressor charts. Use left and right arrow keys to inspect readings.">
+        <div class="chart" id="chart">
+          <svg id="chartSvg" aria-hidden="true"></svg>
+          <p class="empty" id="chartEmpty" hidden>Collecting data. The chart fills in as readings arrive.</p>
+        </div>
+        <h3 class="chart-title" id="freqTitle">Compressor frequency (Hz) · ○ start · ● stop · ▬ PUMP_i on (likely)</h3>
+        <div class="chart freq" id="freqChart">
+          <svg id="freqSvg" aria-hidden="true"></svg>
+        </div>
+        <div class="tooltip" id="tooltip" hidden></div>
+      </div>
+      <p class="meta limit-summary" id="limitSummary"></p>
+      <details class="table-view">
+        <summary>Show as table</summary>
+        <div class="scroll"><table id="historyTable"></table></div>
+      </details>
+    </section>
+
+    <div class="cols">
+      <section class="card">
+        <div class="card-head">
+          <h2>Alarm history</h2>
+          <span class="meta" id="alarmCount"></span>
+        </div>
+        <ul class="alarms" id="alarms"></ul>
+        <button type="button" class="link" id="alarmsMore" hidden></button>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Device</h2></div>
+        <dl class="info" id="info"></dl>
+      </section>
+    </div>
+
+    <section class="card">
+      <details class="settings">
+        <summary><h2>All controller settings</h2> <span class="meta" id="settingsCount"></span></summary>
+        <input type="search" id="settingsFilter" placeholder="Filter settings, e.g. Circuit2 or HDW" aria-label="Filter settings">
+        <div class="scroll"><table id="settingsTable"></table></div>
+      </details>
+    </section>
+
+    <section class="card">
+      <details class="settings" id="liveDetails">
+        <summary><h2>All live device values</h2> <span class="meta" id="liveCount"></span></summary>
+        <p class="meta live-hint">Most recently changed first. When something changes on the panel, the value that moved rises to the top.</p>
+        <input type="search" id="liveFilter" placeholder="Filter by number, name or value" aria-label="Filter live values">
+        <div class="scroll"><table id="liveTable"></table></div>
+      </details>
+    </section>
+
+    <footer class="foot">Values update automatically when the controller reports a change. Every setting change is written to data/changes.log.</footer>
+  </div>
+
+  <dialog id="editDialog" aria-labelledby="editTitle">
+    <form id="editForm" novalidate>
+      <h2 id="editTitle"></h2>
+      <p class="meta" id="editSub"></p>
+
+      <div id="editInputView">
+        <div class="stepper" id="editNumber">
+          <button type="button" class="step-btn" data-step="-1" aria-label="Decrease">−</button>
+          <input type="number" id="editValue" inputmode="decimal" aria-describedby="editHint">
+          <button type="button" class="step-btn" data-step="1" aria-label="Increase">+</button>
+          <span class="unit" id="editUnit"></span>
+        </div>
+        <select id="editSelect" aria-label="Value"></select>
+        <p class="meta" id="editHint"></p>
+        <p class="error" id="editError" role="alert"></p>
+        <div class="actions">
+          <button type="button" class="btn" data-close>Cancel</button>
+          <button type="submit" class="btn primary" id="editReview">Review change</button>
+        </div>
+      </div>
+
+      <div id="editConfirmView" hidden>
+        <p class="confirm-text" id="editConfirmText"></p>
+        <p class="meta">This is sent to the heat pump controller and takes effect immediately.</p>
+        <div class="actions">
+          <button type="button" class="btn" id="editBack">Back</button>
+          <button type="button" class="btn primary" id="editConfirm">Apply change</button>
+        </div>
+      </div>
+
+      <div id="editResultView" hidden>
+        <p class="result" id="editResult" role="status"></p>
+        <div class="actions">
+          <button type="button" class="btn primary" data-close id="editDone">Close</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+  <script src="/app.js"></script>
+</body>
+</html>
