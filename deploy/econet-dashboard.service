@@ -1,0 +1,26 @@
+[Unit]
+Description=ecoNET-300 dashboard
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+WorkingDirectory=@APP_DIR@
+EnvironmentFile=@ENV_FILE@
+ExecStart=@NODE_BIN@ @APP_DIR@/server.js
+Restart=always
+RestartSec=5
+# SIGTERM lets the server save its history before exiting.
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+# Hardening: the app only needs to write its data directory.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=@APP_DIR@/data
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

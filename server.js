@@ -20,10 +20,13 @@ const CONFIG = {
   historyHours: 24,
   infoLogDays: 14,
   readOnly: process.env.READONLY === '1',
+  // Extra hostnames (besides localhost and IP addresses) allowed to change settings,
+  // e.g. "raspberrypi.local,heatpump.lan". Comma-separated, case-insensitive.
+  allowedHosts: (process.env.ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
 };
 
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const DATA_DIR = path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const CHANGES_LOG = path.join(DATA_DIR, 'changes.log');
 
@@ -425,11 +428,12 @@ function sendJson(res, data, status = 200) {
 
 // Only accept writes from this dashboard's own page: a JSON body (which other sites can't
 // send cross-origin without a preflight we never answer), a matching Origin, and a Host
-// that is localhost or an IP address (blocks DNS-rebinding hostnames).
+// that is localhost, an IP address or listed in ALLOWED_HOSTS (blocks DNS-rebinding hostnames).
 function isTrustedWrite(req) {
   const host = req.headers.host || '';
-  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
-  if (!/^(localhost|\d{1,3}(\.\d{1,3}){3}|::1)$/.test(hostname)) return false;
+  const hostname = host.replace(/:\d+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+  const known = /^(localhost|\d{1,3}(\.\d{1,3}){3}|::1)$/.test(hostname) || CONFIG.allowedHosts.includes(hostname);
+  if (!known) return false;
   const origin = req.headers.origin;
   if (origin && origin !== `http://${host}`) return false;
   return (req.headers['content-type'] || '').startsWith('application/json');
@@ -458,7 +462,8 @@ function handleParamWrite(req, res) {
 
 server.listen(CONFIG.port, CONFIG.bind, () => {
   console.log(`ecoNET dashboard: http://${CONFIG.bind === '0.0.0.0' ? 'localhost' : CONFIG.bind}:${CONFIG.port}`);
-  console.log(`polling device at http://${CONFIG.host}/econet/ (read-only)`);
+  console.log(`polling device at http://${CONFIG.host}/econet/${CONFIG.readOnly ? ' (read-only)' : ''}`);
+  console.log(`data directory: ${DATA_DIR}`);
 });
 
 // Saved every minute: on Windows a killed process gets no chance to save on exit.
