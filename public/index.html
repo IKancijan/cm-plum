@@ -140,6 +140,28 @@
       </details>
     </section>
 
+    <section class="card" aria-labelledby="snapTitle">
+      <div class="card-head">
+        <h2 id="snapTitle">Saved parameters</h2>
+      </div>
+      <p class="meta">Save every controller setting and live value to data/snapshots, then compare a snapshot with the controller now and restore what changed.</p>
+      <form class="controls snap-save" id="snapForm">
+        <input type="text" id="snapNote" maxlength="200" placeholder="Note, e.g. before winter tuning" aria-label="Snapshot note">
+        <button type="submit" class="btn primary" id="snapSave">Save snapshot</button>
+      </form>
+      <p class="meta" id="snapMsg" role="status"></p>
+      <div class="scroll"><table id="snapList"></table></div>
+      <div id="snapCompare" hidden>
+        <h3 id="snapCompareTitle"></h3>
+        <div class="scroll"><table id="snapDiff"></table></div>
+        <div class="controls snap-actions">
+          <button type="button" class="btn primary" id="snapRestore">Restore selected</button>
+          <button type="button" class="btn" id="snapClose">Close</button>
+        </div>
+        <p class="result" id="snapResult" role="status"></p>
+      </div>
+    </section>
+
     <footer class="foot">Values update automatically when the controller reports a change. Every setting change is written to data/changes.log.</footer>
   </div>
 

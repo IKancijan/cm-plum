@@ -370,7 +370,7 @@ th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--gri
 th { position: sticky; top: 0; background: var(--surface); color: var(--text-2); font-weight: 500; }
 td.num, th.num { text-align: right; }
 
-#settingsFilter {
+#settingsFilter, #snapNote {
   font: inherit;
   width: 100%;
   max-width: 360px;
@@ -495,3 +495,11 @@ dialog .meta { margin-top: 6px; }
   .big { font-size: 1.8rem; }
   .chart { height: 240px; }
 }
+
+/* ---------- snapshots ---------- */
+
+.snap-save #snapNote { margin-top: 0; flex: 1 1 220px; }
+.snap-save { margin-top: 12px; }
+#snapCompare h3 { font-size: 0.95rem; margin: 18px 0 0; }
+.snap-actions { margin-top: 12px; }
+#snapResult { white-space: pre-line; }

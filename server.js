@@ -29,6 +29,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const CHANGES_LOG = path.join(DATA_DIR, 'changes.log');
+const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 
 // Live values worth charting. Anything else in regParams.curr is still shown on the dashboard.
 const HISTORY_KEYS = [
@@ -317,6 +318,73 @@ function markOffline(err) {
   if (wasOnline) console.warn(`[${new Date().toLocaleTimeString()}] device unreachable: ${err.message}`);
 }
 
+// ---------- parameter snapshots ----------
+// A snapshot is every setting, live value and reading the dashboard knows, saved to
+// data/snapshots/<id>.json. Restore re-sends saved setting values through writeParam,
+// so the same range/step/writable checks apply and every write lands in changes.log.
+
+const SNAPSHOT_ID = /^[0-9TZ-]+$/; // ids are filenames; this keeps them inside SNAPSHOT_DIR
+
+function saveSnapshot(note) {
+  if (!state.settings) throw httpError(503, 'Settings have not been read from the controller yet.');
+  const t = Date.now();
+  const id = new Date(t).toISOString().replace(/[:.]/g, '-');
+  const snap = {
+    id, t, note: String(note || '').slice(0, 200),
+    info: state.info, settings: state.settings, values: state.values,
+    live: state.live && Object.fromEntries(Object.entries(state.live).map(([k, l]) => [k, l.v])),
+  };
+  fs.mkdirSync(SNAPSHOT_DIR, { recursive: true });
+  fs.writeFileSync(path.join(SNAPSHOT_DIR, `${id}.json`), JSON.stringify(snap, null, 1));
+  logChange(`snapshot ${id} saved (${Object.keys(snap.settings).length} settings)`);
+  return { id, t, note: snap.note, count: Object.keys(snap.settings).length };
+}
+
+function readSnapshot(id) {
+  if (!SNAPSHOT_ID.test(id)) throw httpError(400, 'Bad snapshot id.');
+  try {
+    return JSON.parse(fs.readFileSync(path.join(SNAPSHOT_DIR, `${id}.json`), 'utf8'));
+  } catch {
+    throw httpError(404, 'Snapshot not found.');
+  }
+}
+
+function listSnapshots() {
+  let files = [];
+  try { files = fs.readdirSync(SNAPSHOT_DIR); } catch { return []; }
+  return files
+    .filter((f) => f.endsWith('.json') && SNAPSHOT_ID.test(f.slice(0, -5)))
+    .map((f) => {
+      try {
+        const s = readSnapshot(f.slice(0, -5));
+        return { id: s.id, t: s.t, note: s.note, count: Object.keys(s.settings || {}).length };
+      } catch { return null; }
+    })
+    .filter(Boolean)
+    .sort((a, b) => b.t - a.t);
+}
+
+// Sequential: writeParam refuses overlapping writes and reads each value back.
+async function restoreSnapshot(id, names) {
+  const snap = readSnapshot(id);
+  if (!Array.isArray(names) || !names.length) throw httpError(400, 'Choose at least one setting to restore.');
+  logChange(`restore from snapshot ${id}: ${names.length} setting(s)`);
+  const results = [];
+  for (const name of names) {
+    const saved = snap.settings && snap.settings[name];
+    if (!saved) { results.push({ name, error: 'Not in this snapshot.' }); continue; }
+    const cur = state.settings && state.settings[name];
+    if (cur && cur.value === saved.value) { results.push({ name, value: cur.value, confirmed: true, skipped: true }); continue; }
+    try {
+      results.push(await writeParam(name, saved.value));
+    } catch (e) {
+      if (!e.status) logChange(`${name}: restore failed: ${e.message}`);
+      results.push({ name, error: e.message });
+    }
+  }
+  return results;
+}
+
 // ---------- history ----------
 
 function recordSample(curr) {
@@ -406,6 +474,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/state') return sendJson(res, state);
   if (url.pathname === '/api/history') return sendJson(res, history);
   if (url.pathname === '/api/param') return handleParamWrite(req, res);
+  if (url.pathname === '/api/snapshots') return handleSnapshots(req, res);
+  if (url.pathname === '/api/snapshots/restore') return handleRestore(req, res);
+  const snap = url.pathname.match(/^\/api\/snapshots\/([^/]+)$/);
+  if (snap) return handle(res, () => readSnapshot(snap[1]));
 
   const file = STATIC[url.pathname];
   if (file) {
@@ -439,24 +511,57 @@ function isTrustedWrite(req) {
   return (req.headers['content-type'] || '').startsWith('application/json');
 }
 
-function handleParamWrite(req, res) {
-  if (req.method !== 'POST') return sendJson(res, { error: 'Use POST.' }, 405);
-  if (!isTrustedWrite(req)) return sendJson(res, { error: 'Request rejected.' }, 403);
+// Runs fn and sends its result, or its error with the status it carries.
+async function handle(res, fn) {
+  try {
+    sendJson(res, await fn());
+  } catch (e) {
+    if (!e.status) logChange(`request failed: ${e.message}`);
+    sendJson(res, { error: e.message }, e.status || 502);
+  }
+}
 
-  let body = '';
-  req.on('data', (chunk) => {
-    body += chunk;
-    if (body.length > 1000) req.destroy();
+function readJson(req, limit) {
+  return new Promise((resolve, reject) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > limit) req.destroy();
+    });
+    req.on('end', () => {
+      try { resolve(JSON.parse(body || '{}')); } catch { reject(httpError(400, 'Invalid JSON.')); }
+    });
+    req.on('error', reject);
   });
-  req.on('end', async () => {
-    try {
-      const { name, value } = JSON.parse(body || '{}');
-      if (typeof name !== 'string') throw httpError(400, 'Missing setting name.');
-      sendJson(res, await writeParam(name, value));
-    } catch (e) {
-      if (!e.status) logChange(`write failed: ${e.message}`);
-      sendJson(res, { error: e.message }, e.status || 502);
-    }
+}
+
+function trustedPost(req, res) {
+  if (req.method !== 'POST') { sendJson(res, { error: 'Use POST.' }, 405); return false; }
+  if (!isTrustedWrite(req)) { sendJson(res, { error: 'Request rejected.' }, 403); return false; }
+  return true;
+}
+
+function handleParamWrite(req, res) {
+  if (!trustedPost(req, res)) return;
+  handle(res, async () => {
+    const { name, value } = await readJson(req, 1000);
+    if (typeof name !== 'string') throw httpError(400, 'Missing setting name.');
+    return writeParam(name, value);
+  });
+}
+
+function handleSnapshots(req, res) {
+  if (req.method === 'GET') return sendJson(res, listSnapshots());
+  if (!trustedPost(req, res)) return;
+  handle(res, async () => saveSnapshot((await readJson(req, 1000)).note));
+}
+
+function handleRestore(req, res) {
+  if (!trustedPost(req, res)) return;
+  handle(res, async () => {
+    const { id, names } = await readJson(req, 50000);
+    if (typeof id !== 'string') throw httpError(400, 'Missing snapshot id.');
+    return restoreSnapshot(id, names);
   });
 }
 

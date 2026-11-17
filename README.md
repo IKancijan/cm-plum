@@ -87,3 +87,7 @@ cd ~/econet-dashboard && git pull && sudo systemctl restart econet-dashboard
   dashboard keeps finding the controller.
 - History is saved to the SD card once a minute (~a few MB/day of logs, pruned after 14 days),
   which is light wear.
+- **Saved parameters** (bottom of the page) writes every setting, live value and reading to
+  `data/snapshots/<time>.json`. Compare shows which settings differ from the controller now;
+  Restore re-sends the ticked ones (only settings that have a min..max range, same checks as a
+  manual edit) and logs each write to `data/changes.log`.

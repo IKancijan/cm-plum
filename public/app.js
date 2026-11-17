@@ -1371,6 +1371,130 @@ async function applyEdit() {
   $('editDone').focus();
 }
 
+// ---------- parameter snapshots ----------
+
+let snapOpen = null; // snapshot being compared
+
+async function api(url, body) {
+  const res = await fetch(url, body === undefined ? undefined : {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.status === 404 && !data.error) throw new Error('the dashboard server is out of date; restart it');
+  if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  return data;
+}
+
+async function loadSnapshots() {
+  try {
+    const list = await api('/api/snapshots');
+    const rows = list.map((s) => el('tr', null,
+      el('td', null, fmtDateTime(s.t)),
+      el('td', null, s.note || el('span', { class: 'meta' }, '—')),
+      el('td', { class: 'num' }, `${s.count} settings`),
+      el('td', null,
+        el('button', { type: 'button', class: 'btn small', 'data-snap': s.id }, 'Compare'), ' ',
+        el('a', { class: 'btn small', href: `/api/snapshots/${s.id}`, download: `econet-${s.id}.json` }, 'Download'))));
+    $('snapList').replaceChildren(rows.length
+      ? el('tbody', null, rows)
+      : el('tbody', null, el('tr', null, el('td', { class: 'meta' }, 'No snapshots saved yet.'))));
+  } catch (e) {
+    $('snapMsg').textContent = `Could not list snapshots: ${e.message}`;
+  }
+}
+
+async function saveSnapshot(ev) {
+  ev.preventDefault();
+  $('snapSave').disabled = true;
+  try {
+    const s = await api('/api/snapshots', { note: $('snapNote').value.trim() });
+    $('snapMsg').textContent = `Saved ${s.count} settings at ${fmtDateTime(s.t)}.`;
+    $('snapNote').value = '';
+    loadSnapshots();
+  } catch (e) {
+    $('snapMsg').textContent = `Not saved: ${e.message}`;
+  } finally {
+    $('snapSave').disabled = false;
+  }
+}
+
+async function compareSnapshot(id) {
+  try {
+    snapOpen = await api(`/api/snapshots/${id}`);
+  } catch (e) {
+    $('snapMsg').textContent = `Could not open snapshot: ${e.message}`;
+    return;
+  }
+  $('snapResult').textContent = '';
+  $('snapCompare').hidden = false;
+  renderSnapDiff();
+  $('snapCompare').scrollIntoView({ block: 'nearest' });
+}
+
+// Settings whose saved value differs from the controller now (or that exist on one side only).
+function snapDiffs() {
+  const saved = snapOpen.settings || {};
+  const now = (state && state.settings) || {};
+  return [...new Set([...Object.keys(saved), ...Object.keys(now)])]
+    .filter((n) => !saved[n] || !now[n] || saved[n].value !== now[n].value)
+    .sort((a, b) => a.localeCompare(b))
+    .map((n) => ({ name: n, saved: saved[n], now: now[n], restorable: !!(saved[n] && now[n] && isWritable(n)) }));
+}
+
+function renderSnapDiff() {
+  const diffs = snapDiffs();
+  const label = snapOpen.note ? `${fmtDateTime(snapOpen.t)} · ${snapOpen.note}` : fmtDateTime(snapOpen.t);
+  $('snapCompareTitle').textContent = diffs.length
+    ? `${diffs.length} difference${diffs.length === 1 ? '' : 's'} from snapshot ${label}`
+    : `Controller matches snapshot ${label}`;
+  const head = el('tr', null, el('th', null, ''), el('th', null, 'Parameter'), el('th', { class: 'num' }, 'Saved'), el('th', { class: 'num' }, 'Now'));
+  const rows = diffs.map((d) => {
+    const label = paramLabel(d.name);
+    const box = el('input', { type: 'checkbox', 'data-restore': d.name, 'aria-label': `Restore ${label}` });
+    if (d.restorable) box.checked = true; else box.disabled = true;
+    return el('tr', null,
+      el('td', null, box),
+      el('td', null, label !== d.name ? [label, el('div', { class: 'meta' }, d.name)] : d.name,
+        d.restorable ? null : el('div', { class: 'meta' }, d.saved && d.now ? 'read-only' : d.saved ? 'not on controller now' : 'not in snapshot')),
+      el('td', { class: 'num' }, d.saved ? fmtParam(d.name, d.saved.value) : '—'),
+      el('td', { class: 'num' }, d.now ? fmtParam(d.name, d.now.value) : '—'));
+  });
+  $('snapDiff').replaceChildren(el('thead', null, head), el('tbody', null, rows));
+  $('snapRestore').hidden = !diffs.some((d) => d.restorable);
+}
+
+async function restoreSnapshot() {
+  const names = [...document.querySelectorAll('[data-restore]:checked')].map((b) => b.dataset.restore);
+  if (!names.length) { $('snapResult').textContent = 'Select at least one setting.'; return; }
+  if (!confirm(`Send ${names.length} saved value${names.length === 1 ? '' : 's'} to the heat pump controller? They take effect immediately.`)) return;
+  const btn = $('snapRestore');
+  btn.disabled = true;
+  btn.textContent = 'Restoring…';
+  const out = $('snapResult');
+  out.className = 'result';
+  out.textContent = `Writing ${names.length} setting(s), a few seconds each…`;
+  try {
+    const results = await api('/api/snapshots/restore', { id: snapOpen.id, names });
+    const bad = results.filter((r) => r.error || !r.confirmed);
+    out.className = bad.length ? 'result bad' : 'result ok';
+    out.textContent = [
+      `${results.length - bad.length} of ${results.length} restored.`,
+      ...bad.map((r) => `${paramLabel(r.name)}: ${r.error || `controller still reports ${fmtParam(r.name, r.value)}`}`),
+    ].join('\n');
+  } catch (e) {
+    out.className = 'result bad';
+    out.textContent = `Restore failed: ${e.message}`;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Restore selected';
+  }
+  const msg = out.textContent;
+  renderSnapDiff();
+  out.textContent = msg;
+}
+
 // ---------- range control ----------
 
 function readRange() {
@@ -1464,6 +1588,15 @@ async function init() {
   for (const b of document.querySelectorAll('#editDialog [data-close]')) b.addEventListener('click', () => $('editDialog').close());
   for (const b of document.querySelectorAll('.step-btn')) b.addEventListener('click', () => stepEditor(Number(b.dataset.step)));
   $('editValue').addEventListener('input', () => { $('editError').textContent = ''; });
+
+  $('snapForm').addEventListener('submit', saveSnapshot);
+  $('snapList').addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-snap]');
+    if (b) compareSnapshot(b.dataset.snap);
+  });
+  $('snapRestore').addEventListener('click', restoreSnapshot);
+  $('snapClose').addEventListener('click', () => { $('snapCompare').hidden = true; snapOpen = null; });
+  loadSnapshots();
 
   $('limitSeg').addEventListener('click', (ev) => {
     const b = ev.target.closest('[data-limit]');
