@@ -12,7 +12,18 @@ const SERIES = [
   { key: 'Circuit1CurrentTemp', label: 'Circuit 1', color: '--s-c1', circuit: true },
   { key: 'TempCircuit3', label: 'Circuit 3', color: '--s-c3', circuit: true },
   { key: 'TempBuforUp', label: 'Buffer top', color: '--s-buffertop' },
+  // Room temperatures share their circuit's colour, drawn dashed, rather than taking a 9th hue.
+  { key: 'Circuit2thermostatTemp', label: 'Room 2', color: '--s-c2', circuit: true, dashed: true },
+  { key: 'Circuit1thermostat', label: 'Room 1', color: '--s-c1', circuit: true, dashed: true },
+  { key: 'Circuit3thermostatTemp', label: 'Room 3', color: '--s-c3', circuit: true, dashed: true },
 ];
+
+// Legend / tooltip swatch for a series: a solid stroke, or a dashed one for room temperatures.
+function seriesKey(s) {
+  return s.dashed
+    ? el('span', { class: 'key dashed', style: `border-top-color:${cssVar(s.color)}` })
+    : el('span', { class: 'key', style: `background:${cssVar(s.color)}` });
+}
 
 // Circuit mode values (CircuitNWorkState, 0–3). Labels follow the ecoMAX panel convention.
 const WORK_STATE = { 0: 'Off', 1: 'Comfort', 2: 'Eco', 3: 'Schedule' };
@@ -299,7 +310,7 @@ const LIVE_LABELS = {
   12: 'Hot water target',
   21: 'Buffer temperature',
   34: 'Outdoor temperature',
-  51: 'Heat source target',
+  51: 'Hydraulic separator temperature',
   61: 'Circuit 2 temperature',
   62: 'Circuit 2 flow target',
   64: 'PUMP_i candidate',
@@ -309,10 +320,11 @@ const LIVE_LABELS = {
   144: 'Fan speed',
   145: 'High pressure',
   146: 'Low pressure',
-  151: 'Heat source target',
+  151: 'Follows #51',
   164: 'Evaporating temperature',
   184: 'PUMP_i candidate',
   185: 'PUMP_i candidate',
+  186: 'On during pump test',
   191: 'PUMP_i candidate',
   202: 'Water outlet',
   203: 'Water inlet',
@@ -339,7 +351,7 @@ function renderHpDetails() {
     ['Evaporating temperature', fmtLive(164, liveValue(164)), '#164'],
     ['Compressor load', fmtLive(142, liveValue(142)), '#142, unit likely amps'],
     ['Fan speed', fmtLive(144, liveValue(144)), '#144, unit likely rpm'],
-    ['Heat source target', fmtLive(51, liveValue(51)), '#51'],
+    ['Hydraulic separator', fmtLive(51, liveValue(51)), '#51, matches diagram temp_sprzeglo'],
     ['Circuit 2 flow target', fmtLive(62, liveValue(62)), '#62'],
   ];
   setContent($('hpDetails'), stats.map(([label, value, note]) => el('div', null,
@@ -371,11 +383,14 @@ function renderCircuits() {
   const v = state.values || {};
   const shown = [];
   const idle = [];
+  const off = [];
 
   for (let n = 1; n <= 7; n++) {
     const temp = circuitReading(v[n === 1 ? 'Circuit1CurrentTemp' : `TempCircuit${n}`]);
     const room = circuitReading(v[n === 1 ? 'Circuit1thermostat' : `Circuit${n}thermostatTemp`]);
     if (temp == null && room == null) { idle.push(n); continue; }
+    // Switched off (WorkState 0): keep it out of the cards but leave a way to turn it back on.
+    if (setting(`Circuit${n}WorkState`) === 0) { off.push(n); continue; }
 
     const p = (suffix) => `Circuit${n}${suffix}`;
     const first = (...names) => names.find((nm) => setting(nm) != null);
@@ -411,9 +426,16 @@ function renderCircuits() {
   const sig = JSON.stringify([shown, shown.map((c) => c.rows.map((r) => r[1] && [setting(r[1]), isWritable(r[1])]))]);
   setContent($('circuits'), nodes, sig);
 
-  $('circuitsIdle').textContent = idle.length
-    ? `No sensor data from circuit${idle.length > 1 ? 's' : ''} ${idle.join(', ')}.`
-    : '';
+  const offParts = off.flatMap((n, i) => [
+    i ? ', ' : '',
+    `Circuit ${n} (`,
+    editable(`Circuit${n}WorkState`, fmtParam(`Circuit${n}WorkState`, 0)),
+    ')',
+  ]);
+  setContent($('circuitsIdle'), [
+    off.length ? ['Switched off: ', offParts, '. '] : null,
+    idle.length ? `No sensor data from circuit${idle.length > 1 ? 's' : ''} ${idle.join(', ')}.` : null,
+  ], JSON.stringify([off, idle, off.map((n) => isWritable(`Circuit${n}WorkState`))]));
 }
 
 function renderAlarms() {
@@ -743,7 +765,7 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
   for (const s of series) {
     const pts = samples.map((p) => [p.t, seriesValue(s, p.v[s.key])]);
     const faded = limitDef && s.key !== limitKey;
-    svg.append(svgEl('path', { class: 'line', d: linePath(pts, x, y), stroke: cssVar(s.color), 'stroke-opacity': faded ? 0.3 : 1 }));
+    svg.append(svgEl('path', { class: 'line', d: linePath(pts, x, y), stroke: cssVar(s.color), 'stroke-opacity': faded ? 0.3 : 1, 'stroke-dasharray': s.dashed ? '5 4' : 'none' }));
     const last = pts.filter(([, v]) => v != null).pop();
     if (last) ends.push({ s, y: y(last[1]), val: last[1], faded });
   }
@@ -765,7 +787,7 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
   if (overflow > 0) for (const e of ends) e.ly -= overflow;
   for (const e of ends) {
     const lx = m.left + iw + 6;
-    svg.append(svgEl('line', { x1: lx, x2: lx + 10, y1: e.ly, y2: e.ly, stroke: cssVar(e.s.color), 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-opacity': e.faded ? 0.4 : 1 }));
+    svg.append(svgEl('line', { x1: lx, x2: lx + 10, y1: e.ly, y2: e.ly, stroke: cssVar(e.s.color), 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-opacity': e.faded ? 0.4 : 1, 'stroke-dasharray': e.s.dashed ? '3 2' : 'none' }));
     const t = svgEl('text', { class: 'end-label', x: lx + 14, y: e.ly + 4, 'fill-opacity': e.faded ? 0.6 : 1 });
     t.textContent = W < 520 ? `${e.val.toFixed(1)}°` : e.s.label;
     svg.append(t);
@@ -848,7 +870,7 @@ function showAt(i) {
         if (val == null) continue;
         part.dots.append(svgEl('circle', { cx: xx, cy: part.y(val), r: 4, fill: cssVar(s.color), stroke: ring, 'stroke-width': 2 }));
         rows.push(el('div', { class: 'row' },
-          el('span', { class: 'key', style: `background:${cssVar(s.color)}` }),
+          seriesKey(s),
           el('b', null, `${val.toFixed(1)} °C`),
           el('span', null, s.label)));
       }
@@ -911,7 +933,7 @@ function hideTooltip() {
 
 function renderLegend(series, limitSeries, hasDefrost) {
   $('legend').replaceChildren(...[
-    ...series.map((s) => el('span', null, el('span', { class: 'key', style: `background:${cssVar(s.color)}` }), s.label)),
+    ...series.map((s) => el('span', null, seriesKey(s), s.label)),
     limitSeries ? el('span', null, el('span', { class: 'key dashed' }), `${limitSeries.label} limits`) : null,
     limitSeries ? el('span', null, '▼ below lower · ▲ reached upper') : null,
     hasDefrost ? el('span', null, el('span', { class: 'key defrost' }), 'Defrost (inferred)') : null,

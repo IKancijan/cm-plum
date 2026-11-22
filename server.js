@@ -37,6 +37,7 @@ const HISTORY_KEYS = [
   'MODwateroutlettemp', 'MODwaterinlettemp', 'MODOperatingfrequency',
   'MODONOFF', // unknown operating-state code; recorded to check whether it flags defrost
   'Circuit1CurrentTemp', 'TempCircuit2', 'TempCircuit3',
+  'Circuit1thermostat', 'Circuit2thermostatTemp', 'Circuit3thermostatTemp', // room temperatures
 ];
 
 // Setpoints recorded alongside readings, so limit lines on the chart stay right after a change.
