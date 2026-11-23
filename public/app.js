@@ -12,32 +12,41 @@ const SERIES = [
   { key: 'Circuit1CurrentTemp', label: 'Circuit 1', color: '--s-c1', circuit: true },
   { key: 'TempCircuit3', label: 'Circuit 3', color: '--s-c3', circuit: true },
   { key: 'TempBuforUp', label: 'Buffer top', color: '--s-buffertop' },
-  // Room temperatures share their circuit's colour, drawn dashed, rather than taking a 9th hue.
+  // Room temperatures share their circuit's colour, drawn dashed, rather than taking another hue.
   { key: 'Circuit2thermostatTemp', label: 'Room 2', color: '--s-c2', circuit: true, dashed: true },
   { key: 'Circuit1thermostat', label: 'Room 1', color: '--s-c1', circuit: true, dashed: true },
   { key: 'Circuit3thermostatTemp', label: 'Room 3', color: '--s-c3', circuit: true, dashed: true },
 ];
-
-// Legend / tooltip swatch for a series: a solid stroke, or a dashed one for room temperatures.
-function seriesKey(s) {
-  return s.dashed
-    ? el('span', { class: 'key dashed', style: `border-top-color:${cssVar(s.color)}` })
-    : el('span', { class: 'key', style: `background:${cssVar(s.color)}` });
-}
+// Hidden until switched on, to keep the phone chart readable.
+const DEFAULT_HIDDEN = ['TempBuforUp', 'Circuit2thermostatTemp', 'Circuit1thermostat', 'Circuit3thermostatTemp'];
 
 // Circuit mode values (CircuitNWorkState, 0–3). Labels follow the ecoMAX panel convention.
 const WORK_STATE = { 0: 'Off', 1: 'Comfort', 2: 'Eco', 3: 'Schedule' };
+const WORK_STATE_HINT = {
+  0: 'The circuit stays cold',
+  1: 'Holds the comfort room temperature',
+  2: 'Holds the lower eco room temperature',
+  3: 'Follows the weekly schedule',
+};
 const CIRCUIT_TYPE = { 1: 'Radiators', 2: 'Floor heating' };
 
 const RANGE_KEY = 'econet.range';
+const LIMITS_PREF = 'econet.limits';
+const HIDDEN_PREF = 'econet.hidden';
 const GAP_MS = 5 * 60000; // break the line where the device was unreachable
+const DAY_MS = 24 * 3600000;
+const C = ' °C';     // keeps the unit on the same line as its number
 
 let state = null;
-let history = [];
+let hist = [];
 let rangeHours = readRange();
+let limitKey = readPref(LIMITS_PREF, 'TempCWU');
+let hidden = new Set(readJsonPref(HIDDEN_PREF, DEFAULT_HIDDEN));
 let showAllAlarms = false;
+let showAllCycles = false;
 let hoverIndex = null;
 let lastPollAt = null;
+let charts = null;
 
 // The controller reports 999 for an unplugged sensor and null / "---" for a missing one.
 function reading(v) {
@@ -51,6 +60,7 @@ function circuitReading(v) {
 function seriesValue(s, v) {
   return s.circuit ? circuitReading(v) : reading(v);
 }
+const seriesByKey = (key) => SERIES.find((s) => s.key === key);
 
 function setting(name) {
   const s = state && state.settings && state.settings[name];
@@ -68,6 +78,7 @@ const LABELS = {
   HDWTSetPoint: 'Hot water target',
   HDWTSetPointDownHist: 'Hot water reheat hysteresis',
   BuforsetPoint: 'Buffer tank target',
+  BuforSetTempDownHist: 'Buffer reheat hysteresis',
   CirculationTempStart: 'Circulation start temperature',
   CirculationTimework: 'Circulation run time',
   CirculationTimestop: 'Circulation pause time',
@@ -76,6 +87,8 @@ const LABELS = {
   timeBeetwenHeatingCooling: 'Heating / cooling changeover delay',
   SummerOn: 'Summer mode on above',
   SummerOff: 'Summer mode off below',
+  MODT4hmax: 'Heating allowed up to (outdoor)',
+  MODT4hmin: 'Heating allowed down to (outdoor)',
 };
 
 const CIRCUIT_LABELS = {
@@ -108,7 +121,7 @@ function paramLabel(name) {
 function paramUnit(name) {
   if (/WorkState|Curve/.test(name)) return '';
   if (/valveopeningtime/.test(name)) return 's';
-  if (/Temp|SetPoint|Hist|Summer/.test(name)) return '°C';
+  if (/Temp|SetPoint|Hist|Summer|^MODT4/.test(name)) return '°C';
   return '';
 }
 
@@ -117,64 +130,49 @@ function fmtParam(name, value) {
   if (/WorkState$/.test(name)) return WORK_STATE[value] || String(value);
   const unit = paramUnit(name);
   const num = typeof value === 'number' ? +value.toFixed(2) : value;
-  return unit ? `${num} ${unit}` : String(num);
-}
-
-// A value the user can click to change, or plain text when the setting isn't writable.
-function editable(name, text, cls = '') {
-  if (!isWritable(name)) return cls ? el('span', { class: cls }, text) : text;
-  return el('button', {
-    type: 'button',
-    class: `editable ${cls}`.trim(),
-    'data-edit': name,
-    title: `Change ${paramLabel(name).toLowerCase()}`,
-  }, text);
+  return unit ? `${num} ${unit}` : String(num);
 }
 
 // ---------- formatting ----------
 
-const fmtTemp = (v, digits = 1) => (v == null ? '—' : `${v.toFixed(digits)} °C`);
+const fmtTemp = (v, digits = 1) => (v == null ? '—' : `${v.toFixed(digits)}${C}`);
 const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 const fmtDateTime = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function fmtAgo(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
-  if (s < 60) return `${s} s ago`;
+  if (s < 60) return `${s} s ago`;
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min ago`;
-  return `${Math.round(m / 60)} h ago`;
+  if (m < 60) return `${m} min ago`;
+  return `${Math.round(m / 60)} h ago`;
 }
 
 function fmtDuration(ms) {
   const m = Math.round(ms / 60000);
-  if (m < 1) return '< 1 min';
-  if (m < 60) return `${m} min`;
+  if (m < 1) return 'under a minute';
+  if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
-  return `${h} h ${m % 60} min`;
+  return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
 
 function parseDeviceDate(s) {
   return s ? new Date(s.replace(' ', 'T')).getTime() : null;
 }
 
+// Sentence-case a label mid-sentence, leaving names such as "Circuit 2" alone.
+const lowerFirst = (s) => (/^(Circuit|Mixer|PUMP|MOD)/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
+
 // ---------- DOM helpers ----------
 
 const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function el(tag, props, ...children) {
-  const node = document.createElement(tag);
-  if (props) {
-    for (const [k, v] of Object.entries(props)) {
-      if (k === 'class') node.className = v;
-      else if (k === 'style') node.style.cssText = v;
-      else node.setAttribute(k, v);
-    }
-  }
-  for (const c of children.flat(Infinity)) {
-    if (c == null) continue;
-    node.append(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return node;
+// Replace a node's markup only when it changed, so focus, scroll and animations survive pushes.
+function setHTML(node, html) {
+  if (node.dataset.html === html) return false;
+  node.innerHTML = html;
+  node.dataset.html = html;
+  return true;
 }
 
 function svgEl(tag, attrs) {
@@ -183,49 +181,55 @@ function svgEl(tag, attrs) {
   return node;
 }
 
-// Replace a node's content and briefly highlight it if the visible text changed.
-function setText(node, text) {
-  if (node.textContent === text) return;
-  const first = node.dataset.ready !== '1';
-  node.textContent = text;
-  node.dataset.ready = '1';
-  if (!first) flash(node);
-}
-
-function setContent(node, children, signature) {
-  if (node.dataset.sig === signature) return;
-  const first = node.dataset.sig == null;
-  node.replaceChildren(...children.flat(Infinity).filter((c) => c != null && c !== ''));
-  node.dataset.sig = signature;
-  if (!first) flash(node);
-}
-
-function flash(node) {
-  node.classList.add('flash');
-  requestAnimationFrame(() => requestAnimationFrame(() => node.classList.remove('flash')));
-}
-
 const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+// Water temperature to colour along the thermal ramp (0 to 55 °C).
+let rampCache = null;
+function tColor(t) {
+  if (t == null) return 'var(--pipe)';
+  if (!rampCache) {
+    rampCache = [[0, '--t0'], [15, '--t1'], [30, '--t2'], [42, '--t3'], [55, '--t4']].map(([v, n]) => {
+      const h = cssVar(n).replace('#', '');
+      return [v, [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16))];
+    });
+  }
+  const r = rampCache;
+  if (t <= r[0][0]) return `rgb(${r[0][1]})`;
+  for (let i = 1; i < r.length; i++) {
+    if (t <= r[i][0]) {
+      const [a, ca] = r[i - 1];
+      const [b, cb] = r[i];
+      const k = (t - a) / (b - a);
+      return `rgb(${ca.map((x, j) => Math.round(x + (cb[j] - x) * k)).join(',')})`;
+    }
+  }
+  return `rgb(${r[r.length - 1][1]})`;
+}
+
+const wide = window.matchMedia('(min-width: 960px)');
+const isShown = (id) => $(id).offsetParent !== null;
 
 // ---------- rendering ----------
 
 function render() {
   if (!state) return;
   renderHeader();
-  renderTiles();
-  renderCircuits();
-  renderHpDetails();
   renderAlarms();
+  renderNow();
   renderInfo();
   renderSettings();
   renderLiveTable();
+  renderCycles();
+  renderChart();
+  refreshSheet();
+  if ($('snapCompare').dataset.open) renderSnapDiff();
 }
 
 function renderHeader() {
   const info = state.info || {};
   if (info.controllerID) {
     $('title').textContent = info.controllerID;
-    document.title = `${info.controllerID} · Dashboard`;
+    document.title = `${info.controllerID} heat pump`;
   }
   renderStatus();
 }
@@ -237,66 +241,265 @@ function renderStatus() {
   if (!state) return;
   if (state.online) {
     box.dataset.state = 'live';
-    text.textContent = lastPollAt ? `Live · checked ${fmtAgo(lastPollAt)}` : 'Live';
+    text.textContent = 'Live';
     offline.hidden = true;
   } else if (state.error) {
     box.dataset.state = 'offline';
-    text.textContent = 'Device offline';
+    text.textContent = 'Offline';
     offline.hidden = false;
-    offline.textContent = `Can't reach the controller: ${state.error}${lastPollAt ? ` · last data ${fmtAgo(lastPollAt)}` : ''}`;
+    offline.textContent = `Can't reach the controller: ${state.error}${lastPollAt ? `. Last data ${fmtAgo(lastPollAt)}.` : ''}`;
   }
-  $('subtitle').textContent = state.updatedAt
-    ? `Last change ${fmtAgo(state.updatedAt)} · ${fmtTime(state.updatedAt)}`
-    : 'Waiting for the first reading…';
+  const parts = [];
+  if (lastPollAt && state.online) parts.push(`Checked ${fmtAgo(lastPollAt)}`);
+  if (state.updatedAt) parts.push(`${parts.length ? 'last' : 'Last'} change ${fmtAgo(state.updatedAt)}`);
+  $('subtitle').textContent = parts.length ? parts.join(', ') : 'Waiting for the first reading…';
 }
 
-function renderTiles() {
+// ---------- analysis shared by the loop, the chart and the cycle list ----------
+
+const freqValue = (p) => (typeof p.v[FREQ_KEY] === 'number' ? p.v[FREQ_KEY] : null);
+const FREQ_KEY = 'MODOperatingfrequency';
+
+let analysisCache = { key: null, value: null };
+function analysis() {
+  const lastT = hist.length ? hist[hist.length - 1].t : 0;
+  const key = `${hist.length}|${lastT}|${state && state.updatedAt}|${state && state.alarms && state.alarms.length}`;
+  if (analysisCache.key === key) return analysisCache.value;
+  const cycles = findCycles(hist);
+  const defrosts = findDefrosts(hist);
+  const enriched = cycles.map((c, k) => {
+    const starts = c.beforeHistory ? null : startCauses(hist, c.startI, k > 0 && cycles[k - 1].stopI != null ? cycles[k - 1].stopI : 0);
+    const stops = c.stop != null ? stopCauses(hist, c.stopI, c.startI) : null;
+    const target = heatTarget(c.startI, c.stopI != null ? c.stopI : hist.length - 1, starts);
+    return { ...c, starts, stops, target };
+  });
+  const value = { cycles: enriched, defrosts };
+  analysisCache = { key, value };
+  return value;
+}
+
+function valueAt(i, key) {
+  const s = seriesByKey(key);
+  for (let j = i; j >= 0 && hist[i].t - hist[j].t < GAP_MS; j--) {
+    const v = seriesValue(s, hist[j].v[key]);
+    if (v != null) return v;
+  }
+  return null;
+}
+
+// The controller doesn't say where a run's heat goes. A 3-way valve sends it either to the hot
+// water tank or the buffer, so whichever tank warms while the other cools is the likely target.
+// Looks at the last 10 minutes of the run, since the valve can switch part-way.
+function heatTarget(fromI, toI, starts) {
+  let a = fromI;
+  while (a < toI && hist[toI].t - hist[a].t > 10 * 60000) a++;
+  const rise = (key) => {
+    const x = valueAt(a, key);
+    const y = valueAt(toI, key);
+    return x != null && y != null ? y - x : null;
+  };
+  const dhw = rise('TempCWU');
+  const buf = rise('TempBuforDown');
+  if (dhw != null && dhw >= 0.5 && (buf == null || dhw > buf)) return 'dhw';
+  if (buf != null && buf >= 0.5 && (dhw == null || buf > dhw)) return 'buf';
+  if (starts && starts.length) {
+    if (starts.some((s) => s.label.startsWith('Hot water'))) return 'dhw';
+    if (starts.some((s) => s.label.startsWith('Buffer'))) return 'buf';
+  }
+  return null;
+}
+
+function currentRun() {
+  const { cycles, defrosts } = analysis();
+  const last = hist[hist.length - 1];
+  const f = last ? freqValue(last) : null;
+  const open = cycles.length && cycles[cycles.length - 1].stop == null ? cycles[cycles.length - 1] : null;
+  return {
+    f,
+    running: f != null && f > 0,
+    open,
+    lastStopped: [...cycles].reverse().find((c) => c.stop != null),
+    defrost: defrosts.find((d) => d.ongoing),
+  };
+}
+
+// ---------- Now: verdict + loop ----------
+
+function renderNow() {
+  renderVerdict();
+  renderLoop();
+  renderHpDetails();
+}
+
+function renderVerdict() {
   const v = state.values || {};
+  const run = currentRun();
+  let head;
+  let why = '';
+  if (!state.values) {
+    head = 'Waiting for the first reading…';
+  } else if (!state.online && state.error) {
+    head = 'Can\'t reach the controller right now.';
+    why = lastPollAt ? 'The values below are the last ones it reported.' : '';
+  } else if (typeof v[FREQ_KEY] !== 'number') {
+    head = 'The controller doesn\'t report compressor speed.';
+  } else if (v[FREQ_KEY] > 0 && run.defrost) {
+    head = `Defrosting the outdoor coil since ${fmtTime(run.defrost.start)}.`;
+    why = 'The heat pump runs in reverse for a few minutes to melt ice, so its outlet water is colder than the inlet.';
+  } else if (v[FREQ_KEY] > 0) {
+    const c = run.open;
+    const dur = c ? `${c.beforeHistory ? 'over ' : ''}${fmtDuration(Date.now() - c.start)}` : null;
+    const target = c && c.target;
+    if (target === 'dhw') head = `Heating hot water${dur ? ` for ${dur}` : ''}.`;
+    else if (target === 'buf') head = `Heating the buffer tank${dur ? ` for ${dur}` : ''}.`;
+    else head = `Compressor running at ${v[FREQ_KEY]} Hz${dur ? ` for ${dur}` : ''}.`;
+    const bits = [];
+    if (c && !c.beforeHistory) {
+      bits.push(c.starts && c.starts.length
+        ? `Started at ${fmtTime(c.start)} because ${lowerFirst(c.starts[0].label)} (${c.starts[0].detail}).`
+        : `Started at ${fmtTime(c.start)} without crossing a monitored limit, likely heating-curve demand, a schedule, a room thermostat or a pause timer ending.`);
+    }
+    if (target) {
+      bits.push(`${target === 'dhw' ? 'Hot water' : 'The buffer'} is warming fastest, so that's likely where the heat is going.`);
+      const stopAt = setting(target === 'dhw' ? 'HDWTSetPoint' : 'BuforsetPoint');
+      if (stopAt != null) bits.push(`It usually stops at ${stopAt}${C}.`);
+    }
+    why = bits.join(' ');
+  } else {
+    head = run.lastStopped && !run.open ? `Resting since ${fmtTime(run.lastStopped.stop)}.` : 'Compressor off.';
+    const next = [];
+    const dSet = setting('HDWTSetPoint');
+    const dHyst = setting('HDWTSetPointDownHist');
+    const bSet = setting('BuforsetPoint');
+    const bHyst = setting('BuforSetTempDownHist');
+    if (dSet != null && dHyst != null && reading(v.TempCWU) != null) next.push(`hot water drops below ${dSet - dHyst}${C} (now ${fmtTemp(reading(v.TempCWU))})`);
+    if (bSet != null && bHyst != null && reading(v.TempBuforDown) != null) next.push(`the buffer drops below ${bSet - bHyst}${C} (now ${fmtTemp(reading(v.TempBuforDown))})`);
+    if (next.length) why = `It starts again when ${next.join(' or ')}, or when the circuits call for heat.`;
+  }
+  setHTML($('verdict'), `${esc(head)}${why ? `<span class="verdict-why">${esc(why)}</span>` : ''}`);
+}
 
-  // Outdoor
-  const outdoor = reading(v.TempWthr);
-  setText(document.querySelector('[data-k="outdoor"]'), fmtTemp(outdoor));
-  const outVals = history.map((s) => reading(s.v.TempWthr)).filter((x) => x != null);
-  $('outdoorRange').textContent = outVals.length > 1
-    ? `Last ${Math.round((Date.now() - history[0].t) / 3600000) || '<1'} h: ${fmtTemp(Math.min(...outVals))} to ${fmtTemp(Math.max(...outVals))}`
-    : 'Weather sensor';
+// Which circuits to draw, which are switched off, and which report nothing.
+function circuitsInfo() {
+  const v = (state && state.values) || {};
+  const shown = [];
+  const idle = [];
+  const off = [];
+  for (let n = 1; n <= 7; n++) {
+    const temp = circuitReading(v[n === 1 ? 'Circuit1CurrentTemp' : `TempCircuit${n}`]);
+    const room = circuitReading(v[n === 1 ? 'Circuit1thermostat' : `Circuit${n}thermostatTemp`]);
+    if (temp == null && room == null) { idle.push(n); continue; }
+    if (setting(`Circuit${n}WorkState`) === 0) { off.push(n); continue; }
+    shown.push({ n, temp, room, type: CIRCUIT_TYPE[setting(`Circuit${n}TypeSettings`)], mode: setting(`Circuit${n}WorkState`) });
+  }
+  return { shown, idle, off };
+}
 
-  // Hot water
-  const dhw = reading(v.TempCWU);
-  const dhwSet = setting('HDWTSetPoint');
-  const dhwHyst = setting('HDWTSetPointDownHist');
-  setText(document.querySelector('[data-k="dhw"]'), fmtTemp(dhw));
-  $('dhwBar').style.width = dhw != null && dhwSet ? `${Math.min(100, (dhw / dhwSet) * 100)}%` : '0';
-  setContent($('dhwMeta'), dhwSet != null
-    ? ['Target ', editable('HDWTSetPoint', `${dhwSet} °C`),
-      dhwHyst != null ? ` · reheats below ${dhwSet - dhwHyst} °C` : '']
-    : [], `${dhwSet}|${dhwHyst}|${isWritable('HDWTSetPoint')}`);
+// Animation phase from the clock, so a re-render doesn't make the flowing pipes jump.
+const phase = () => `animation-delay:-${(Date.now() % 800) / 1000}s`;
+function pipe(cls, hot) {
+  return `<i class="p ${cls}${hot ? ' hot moving' : ''}"${hot ? ` style="${phase()}"` : ''} aria-hidden="true"></i>`;
+}
 
-  // Buffer
-  const buf = reading(v.TempBuforDown);
-  const bufTop = reading(v.TempBuforUp);
-  const bufSet = setting('BuforsetPoint');
-  setText(document.querySelector('[data-k="buffer"]'), fmtTemp(buf));
-  $('bufferBar').style.width = buf != null && bufSet ? `${Math.min(100, (buf / bufSet) * 100)}%` : '0';
-  setContent($('bufferMeta'), [
-    bufSet != null ? ['Target ', editable('BuforsetPoint', `${bufSet} °C`), ' · '] : null,
-    bufTop != null ? `top ${fmtTemp(bufTop)}` : 'bottom sensor',
-  ], `${bufSet}|${bufTop}|${isWritable('BuforsetPoint')}`);
+function nodeHTML(n) {
+  const marker = n.tank
+    ? `<span class="n-tank" aria-hidden="true" style="--c:${n.color};--c-top:${n.topColor || n.color}"></span>`
+    : `<span class="n-dot" aria-hidden="true" style="--c:${n.color}"></span>`;
+  const temp = n.temp == null
+    ? '<span class="n-temp">—</span>'
+    : `<span class="n-temp">${n.temp.toFixed(1)}<sup>°C</sup></span>`;
+  const label = `${n.name}, ${n.temp == null ? 'no reading' : `${n.temp.toFixed(1)} degrees`}. Show details`;
+  return `<button class="node" type="button" data-sheet="${n.id}" aria-label="${esc(label)}">${marker}
+    <span><span class="n-name">${esc(n.name)}</span>${n.sub ? `<span class="n-sub">${esc(n.sub)}</span>` : ''}${n.chip || ''}</span>
+    ${temp}${n.kids && n.kids.length ? pipe('p-down', n.hotDown) : ''}</button>`;
+}
 
-  // Heat pump
-  const freq = typeof v.MODOperatingfrequency === 'number' ? v.MODOperatingfrequency : null;
+// Children hang off the parent's pipe. flowTo is the index of the child heat is flowing into.
+function treeHTML(kids, flowTo) {
+  return kids.map((k, j) => `<li>${pipe('p-in', flowTo != null && flowTo >= j)}${pipe('p-el', flowTo === j)}${j < kids.length - 1 ? pipe('p-on', flowTo != null && flowTo > j) : ''}
+    ${nodeHTML(k)}${k.kids && k.kids.length ? `<ul>${treeHTML(k.kids, null)}</ul>` : ''}</li>`).join('');
+}
+
+function renderLoop() {
+  const v = state.values || {};
+  const run = currentRun();
+  const freq = typeof v[FREQ_KEY] === 'number' ? v[FREQ_KEY] : null;
   const running = freq != null && freq > 0;
+  const frosting = running && !!run.defrost;
+  const target = running && !frosting && run.open ? run.open.target : null;
+
+  const outdoor = reading(v.TempWthr);
   const inT = reading(v.MODwaterinlettemp);
   const outT = reading(v.MODwateroutlettemp);
-  const hpNode = document.querySelector('[data-k="hp"]');
-  setContent(hpNode, [
-    el('span', { class: `badge-dot${running ? ' good' : ''}`, 'aria-hidden': 'true' }),
-    running ? 'Running' : 'Idle',
-    running ? el('small', null, `${freq} Hz`) : null,
-  ], `${running}|${freq}`);
-  $('hpMeta').textContent = inT != null || outT != null
-    ? `Water in ${fmtTemp(inT)} → out ${fmtTemp(outT)}${inT != null && outT != null ? ` (Δ ${(outT - inT).toFixed(1)} °C)` : ''}`
-    : '';
+  const dhw = reading(v.TempCWU);
+  const buf = reading(v.TempBuforDown);
+  const bufTop = reading(v.TempBuforUp);
+  const dSet = setting('HDWTSetPoint');
+  const dHyst = setting('HDWTSetPointDownHist');
+  const bSet = setting('BuforsetPoint');
+
+  const outVals = hist.map((s) => reading(s.v.TempWthr)).filter((x) => x != null);
+  const hours = hist.length ? Math.max(1, Math.round((Date.now() - hist[0].t) / 3600000)) : 0;
+
+  const circ = circuitsInfo();
+  const circuitNodes = circ.shown.map((c) => ({
+    id: `c${c.n}`,
+    name: `Circuit ${c.n}`,
+    sub: c.type && c.room != null ? `${c.type}, room ${fmtTemp(c.room)}` : c.type || (c.room != null ? `Room ${fmtTemp(c.room)}` : ''),
+    chip: c.mode != null ? `<span class="chip">${esc(WORK_STATE[c.mode] || c.mode)}</span>` : '',
+    temp: c.temp,
+    color: tColor(c.temp),
+  }));
+
+  const hpKids = [];
+  if (dhw != null || dSet != null) {
+    hpKids.push({
+      id: 'dhw', name: 'Hot water tank', tank: true, temp: dhw, color: tColor(dhw), topColor: tColor(dhw != null ? dhw + 1.5 : null),
+      sub: dSet != null ? `Target ${dSet}${C}${dHyst != null ? `, reheats below ${dSet - dHyst}${C}` : ''}` : '',
+    });
+  }
+  if (buf != null || bSet != null) {
+    hpKids.push({
+      id: 'buf', name: 'Buffer tank', tank: true, temp: buf, color: tColor(buf), topColor: tColor(bufTop != null ? bufTop : buf),
+      sub: bufTop != null && bSet != null ? `Top ${fmtTemp(bufTop)}, target ${bSet}${C}`
+        : bufTop != null ? `Top ${fmtTemp(bufTop)}` : bSet != null ? `Target ${bSet}${C}` : '',
+      kids: circuitNodes,
+    });
+  } else {
+    hpKids.push(...circuitNodes);
+  }
+  const flowTo = target ? hpKids.findIndex((k) => k.id === target) : -1;
+
+  const chip = frosting ? '<span class="chip frost">Defrosting</span>'
+    : running ? `<span class="chip run">Running ${freq} Hz</span>`
+      : freq === 0 ? '<span class="chip">Idle</span>' : '';
+  const hp = {
+    id: 'hp', name: 'Heat pump', temp: outT, color: tColor(outT), chip, kids: hpKids, hotDown: running && !frosting,
+    sub: inT != null || outT != null ? `Water in ${inT != null ? inT.toFixed(1) : '—'}, out ${fmtTemp(outT)}` : '',
+  };
+  const out = {
+    id: 'outdoor', name: 'Outdoor air', temp: outdoor, color: tColor(outdoor),
+    sub: outVals.length > 1 ? `Last ${hours} h ${Math.min(...outVals).toFixed(1)} to ${fmtTemp(Math.max(...outVals))}` : 'Weather sensor',
+  };
+
+  const flow = $('flow');
+  flow.style.setProperty('--flow', tColor(outT));
+  const html = `<li>${pipe('p-air')}${nodeHTML(out)}</li>
+    <li>${nodeHTML(hp)}${hpKids.length ? `<ul>${treeHTML(hpKids, flowTo >= 0 ? flowTo : null)}</ul>` : ''}</li>`;
+  // The animation phase changes every call; compare without it.
+  const sig = html.replace(/animation-delay:-[\d.]+s/g, '');
+  if (flow.dataset.sig !== sig) { flow.innerHTML = html; flow.dataset.sig = sig; }
+
+  const offParts = circ.off.map((n) => (isWritable(`Circuit${n}WorkState`)
+    ? `<button type="button" class="inline-link" data-edit="Circuit${n}WorkState">Circuit ${n}</button>`
+    : `Circuit ${n}`));
+  const notes = [];
+  if (circ.off.length) {
+    const tap = circ.off.some((n) => isWritable(`Circuit${n}WorkState`)) ? ` Tap ${circ.off.length > 1 ? 'one' : 'it'} to turn it back on.` : '';
+    notes.push(`Switched off: ${offParts.join(', ')}.${tap}`);
+  }
+  if (circ.idle.length) notes.push(`No sensor data from circuit${circ.idle.length > 1 ? 's' : ''} ${circ.idle.join(', ')}.`);
+  setHTML($('circuitsIdle'), notes.join(' '));
 }
 
 // Unnamed live values (editParams.informationParams). Meanings are inferred from how they
@@ -339,109 +542,33 @@ function fmtLive(id, v) {
   if (v == null) return '—';
   if (typeof v !== 'number') return String(v);
   const unit = id in LIVE_UNITS ? LIVE_UNITS[id] : state.live[id] && state.live[id].unit === 1 ? '°C' : '';
-  return `${+v.toFixed(2)}${unit ? ` ${unit}` : ''}`;
+  return `${+v.toFixed(2)}${unit ? ` ${unit}` : ''}`;
 }
 
-function renderHpDetails() {
+function hpDetailRows() {
   const pump = liveValue(PUMP_I_FLAG);
-  const stats = [
+  return [
     ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `likely #${PUMP_I_FLAG}`],
     ['High pressure', fmtLive(145, liveValue(145)), '#145'],
     ['Low pressure', fmtLive(146, liveValue(146)), '#146'],
-    ['Evaporating temperature', fmtLive(164, liveValue(164)), '#164'],
-    ['Compressor load', fmtLive(142, liveValue(142)), '#142, unit likely amps'],
-    ['Fan speed', fmtLive(144, liveValue(144)), '#144, unit likely rpm'],
+    ['Evaporating', fmtLive(164, liveValue(164)), '#164'],
+    ['Compressor load', fmtLive(142, liveValue(142)), '#142, likely amps'],
+    ['Fan speed', fmtLive(144, liveValue(144)), '#144, likely rpm'],
     ['Hydraulic separator', fmtLive(51, liveValue(51)), '#51, matches diagram temp_sprzeglo'],
     ['Circuit 2 flow target', fmtLive(62, liveValue(62)), '#62'],
   ];
-  setContent($('hpDetails'), stats.map(([label, value, note]) => el('div', null,
-    el('span', { class: 'stat-label' }, label),
-    el('span', { class: 'stat-value' }, value),
-    el('span', { class: 'stat-note' }, note))), JSON.stringify(stats));
 }
 
-function renderLiveTable() {
-  const live = (state && state.live) || {};
-  const ids = Object.keys(live);
-  $('liveCount').textContent = ids.length ? `${ids.length} values` : '';
-  if (!$('liveDetails').open) return;
-
-  const q = $('liveFilter').value.trim().toLowerCase();
-  const rows = ids
-    .filter((id) => !q || `${id} ${LIVE_LABELS[id] || ''} ${live[id].v}`.toLowerCase().includes(q))
-    .sort((a, b) => (live[b].changedAt || 0) - (live[a].changedAt || 0) || a - b)
-    .map((id) => el('tr', null,
-      el('td', { class: 'num' }, `#${id}`),
-      el('td', null, LIVE_LABELS[id] || ''),
-      el('td', { class: 'num' }, fmtLive(id, live[id].v)),
-      el('td', { class: 'num' }, live[id].changedAt ? fmtAgo(live[id].changedAt) : '—')));
-  const head = el('tr', null, el('th', { class: 'num' }, 'No.'), el('th', null, 'Meaning'), el('th', { class: 'num' }, 'Value'), el('th', { class: 'num' }, 'Changed'));
-  $('liveTable').replaceChildren(el('thead', null, head), el('tbody', null, rows));
+function renderHpDetails() {
+  setHTML($('hpDetails'), hpDetailRows().map(([label, value, note]) => `<div class="stat"><span>${esc(label)}</span><b>${esc(value)}</b><small>${esc(note)}</small></div>`).join(''));
 }
 
-function renderCircuits() {
-  const v = state.values || {};
-  const shown = [];
-  const idle = [];
-  const off = [];
-
-  for (let n = 1; n <= 7; n++) {
-    const temp = circuitReading(v[n === 1 ? 'Circuit1CurrentTemp' : `TempCircuit${n}`]);
-    const room = circuitReading(v[n === 1 ? 'Circuit1thermostat' : `Circuit${n}thermostatTemp`]);
-    if (temp == null && room == null) { idle.push(n); continue; }
-    // Switched off (WorkState 0): keep it out of the cards but leave a way to turn it back on.
-    if (setting(`Circuit${n}WorkState`) === 0) { off.push(n); continue; }
-
-    const p = (suffix) => `Circuit${n}${suffix}`;
-    const first = (...names) => names.find((nm) => setting(nm) != null);
-    const modeName = p('WorkState');
-    const type = CIRCUIT_TYPE[setting(p('TypeSettings'))];
-    const minName = first(p('MinSetTempFloor'), p('MinSetTemp'), p('MinSetTempRad'));
-    const maxName = first(p('MaxSetTempFloor'), p('MaxSetTemp'), p('MaxSetTempRad'));
-
-    // [label, parameter name] for settings; [label, null, text] for readings
-    const rows = [
-      room != null ? ['Room', null, fmtTemp(room)] : null,
-      ['Comfort setpoint', p('ComfortTemp')],
-      ['Eco setpoint', p('EcoTemp')],
-      ['Base flow temp', p('BaseTemp')],
-      ['Min flow temp', minName],
-      ['Max flow temp', maxName],
-      ['Heating curve', p('CurveFloor')],
-      ['Curve shift', p('Curveshift')],
-    ].filter((r) => r && (r[2] != null || (r[1] && setting(r[1]) != null)));
-
-    shown.push({ n, temp, type, modeName, mode: setting(modeName), rows });
-  }
-
-  const nodes = shown.map((c) => el('article', { class: 'circuit' },
-    el('header', null,
-      el('h3', null, `Circuit ${c.n}${c.type ? ` · ${c.type}` : ''}`),
-      c.mode != null ? editable(c.modeName, fmtParam(c.modeName, c.mode), 'mode') : null),
-    el('div', { class: 'big' }, fmtTemp(c.temp)),
-    el('dl', null, c.rows.map(([label, name, text]) => [
-      el('dt', null, label),
-      el('dd', null, name ? editable(name, fmtParam(name, setting(name))) : text),
-    ]))));
-  const sig = JSON.stringify([shown, shown.map((c) => c.rows.map((r) => r[1] && [setting(r[1]), isWritable(r[1])]))]);
-  setContent($('circuits'), nodes, sig);
-
-  const offParts = off.flatMap((n, i) => [
-    i ? ', ' : '',
-    `Circuit ${n} (`,
-    editable(`Circuit${n}WorkState`, fmtParam(`Circuit${n}WorkState`, 0)),
-    ')',
-  ]);
-  setContent($('circuitsIdle'), [
-    off.length ? ['Switched off: ', offParts, '. '] : null,
-    idle.length ? `No sensor data from circuit${idle.length > 1 ? 's' : ''} ${idle.join(', ')}.` : null,
-  ], JSON.stringify([off, idle, off.map((n) => isWritable(`Circuit${n}WorkState`))]));
-}
+// ---------- alarms, device info, settings, live values ----------
 
 function renderAlarms() {
   const alarms = state.alarms || [];
   const active = alarms.filter((a) => !a.toDate);
-  $('alarmCount').textContent = alarms.length ? `${alarms.length} recorded` : '';
+  $('alarmCount').textContent = alarms.length ? `${alarms.length} recorded${active.length ? `, ${active.length} active` : ''}` : '';
 
   const banner = $('alarmBanner');
   banner.hidden = active.length === 0;
@@ -450,17 +577,14 @@ function renderAlarms() {
     : '';
 
   const list = showAllAlarms ? alarms : alarms.slice(0, 8);
-  const items = list.length
+  setHTML($('alarms'), list.length
     ? list.map((a) => {
       const from = parseDeviceDate(a.fromDate);
       const to = parseDeviceDate(a.toDate);
-      return el('li', { class: to ? '' : 'active' },
-        el('span', { class: 'code' }, `Code ${a.code}`),
-        el('span', { class: 'when' }, from ? fmtDateTime(from) : '—'),
-        el('span', { class: 'dur' }, to ? fmtDuration(to - from) : 'active now'));
-    })
-    : [el('li', null, el('span', { class: 'when' }, 'No alarms recorded.'))];
-  setContent($('alarms'), items, JSON.stringify([list, showAllAlarms]));
+      return `<li class="${to ? '' : 'alarm-active'}"><div class="main"><b>Code ${esc(a.code)}</b><span>${from ? fmtDateTime(from) : '—'}</span></div>
+        <div class="val">${to ? fmtDuration(to - from) : 'Active now'}<small>${to ? 'cleared' : ''}</small></div></li>`;
+    }).join('')
+    : '<li class="empty">No alarms recorded.</li>');
 
   const more = $('alarmsMore');
   more.hidden = alarms.length <= 8;
@@ -474,41 +598,49 @@ function renderInfo() {
     ['Controller firmware', i.moduleASoftVer],
     ['Panel firmware', i.modulePanelSoftVer],
     ['ecoNET software', i.softVer],
-    ['Wi-Fi', i.ssid ? `${i.ssid} · ${i.signal} dBm · ${i.quality}%` : null],
+    ['Wi-Fi', i.ssid ? `${i.ssid}, ${i.signal} dBm, ${i.quality}%` : null],
     ['IP address', i.wlan0],
     ['Cloud server', i.ecosrvAddr],
     ['Device UID', i.uid],
   ].filter(([, val]) => val != null && val !== '');
-  setContent($('info'), rows.map(([k, val]) => [el('dt', null, k), el('dd', null, val)]).flat(), JSON.stringify(rows));
+  setHTML($('info'), rows.map(([k, val]) => `<dt>${esc(k)}</dt><dd>${esc(val)}</dd>`).join(''));
 }
 
 function renderSettings() {
-  const settings = state.settings || {};
+  const settings = (state && state.settings) || {};
   const names = Object.keys(settings).sort((a, b) => a.localeCompare(b));
-  $('settingsCount').textContent = names.length ? `${names.length} parameters` : '';
+  $('settingsCount').textContent = names.length ? `${names.length}` : '';
+  if (!$('settingsGroup').open) return;
   const q = $('settingsFilter').value.trim().toLowerCase();
   const rows = names
-    .filter((n) => !q || n.toLowerCase().includes(q))
+    .filter((n) => !q || `${n} ${paramLabel(n)}`.toLowerCase().includes(q))
     .map((n) => {
       const s = settings[n];
-      const range = s.max > s.min ? `${s.min} – ${s.max}` : '';
       const label = paramLabel(n);
-      return el('tr', null,
-        el('td', null, label !== n ? [label, el('div', { class: 'meta' }, n)] : n),
-        el('td', { class: 'num' }, fmtParam(n, s.value)),
-        el('td', { class: 'num' }, range),
-        el('td', null, isWritable(n)
-          ? el('button', { type: 'button', class: 'btn small', 'data-edit': n }, 'Edit')
-          : el('span', { class: 'meta' }, s.ambiguous ? 'ambiguous' : s.editable && s.writable ? 'offline' : 'read-only')));
+      const range = s.max > s.min ? `${s.min} to ${s.max}` : '';
+      const status = s.ambiguous ? 'Ambiguous' : s.editable && s.writable ? 'Offline' : 'Read-only';
+      return `<li><div class="main"><b>${esc(label)}</b><span>${label !== n ? `${esc(n)}${range ? ', ' : ''}` : ''}${esc(range)}</span></div>
+        <div class="val">${esc(fmtParam(n, s.value))}</div>
+        <div class="act">${isWritable(n) ? `<button type="button" class="btn slim" data-edit="${esc(n)}">Change</button>` : `<span class="quiet small">${status}</span>`}</div></li>`;
     });
-  const head = el('tr', null, el('th', null, 'Parameter'), el('th', { class: 'num' }, 'Value'), el('th', { class: 'num' }, 'Allowed range'), el('th', null, ''));
-  setContent($('settingsTable'), [el('thead', null, head), el('tbody', null, rows)], JSON.stringify([q, settings, state.online]));
+  setHTML($('settingsList'), rows.join('') || `<li class="empty">${names.length ? 'No settings match that filter.' : 'Settings haven\'t been read from the controller yet.'}</li>`);
+}
+
+function renderLiveTable() {
+  const live = (state && state.live) || {};
+  const ids = Object.keys(live);
+  $('liveCount').textContent = ids.length ? `${ids.length}` : '';
+  if (!$('liveDetails').open) return;
+  const q = $('liveFilter').value.trim().toLowerCase();
+  const rows = ids
+    .filter((id) => !q || `${id} ${LIVE_LABELS[id] || ''} ${live[id].v}`.toLowerCase().includes(q))
+    .sort((a, b) => (live[b].changedAt || 0) - (live[a].changedAt || 0) || a - b)
+    .map((id) => `<li><div class="main"><b>${esc(LIVE_LABELS[id] || 'Unknown meaning')}</b><span>#${esc(id)}</span></div>
+      <div class="val">${esc(fmtLive(id, live[id].v))}<small>${live[id].changedAt ? `changed ${fmtAgo(live[id].changedAt)}` : ''}</small></div></li>`);
+  setHTML($('liveList'), rows.join('') || `<li class="empty">${ids.length ? 'No values match that filter.' : 'No live values yet.'}</li>`);
 }
 
 // ---------- chart ----------
-
-const FREQ_KEY = 'MODOperatingfrequency';
-const LIMITS_PREF = 'econet.limits';
 
 const diff = (a, b) => (a != null && b != null ? a - b : null);
 
@@ -518,31 +650,28 @@ const LIMITS = {
   TempCWU: {
     lower: (g) => diff(g('HDWTSetPoint'), g('HDWTSetPointDownHist')),
     upper: (g) => g('HDWTSetPoint'),
-    lowerName: 'Reheat below', upperName: 'Target',
+    lowerName: 'Reheat below', upperName: 'Target', lowerPoint: 'reheat point', upperPoint: 'target',
     belowText: 'fell below reheat point', reachedText: 'reached target', fellText: 'fell to reheat point',
   },
   TempBuforDown: {
     lower: (g) => diff(g('BuforsetPoint'), g('BuforSetTempDownHist')),
     upper: (g) => g('BuforsetPoint'),
-    lowerName: 'Reheat below', upperName: 'Target',
+    lowerName: 'Reheat below', upperName: 'Target', lowerPoint: 'reheat point', upperPoint: 'target',
     belowText: 'fell below reheat point', reachedText: 'reached target', fellText: 'fell to reheat point',
   },
   TempCircuit2: {
     lower: (g) => g('Circuit2MinSetTempFloor'),
     upper: (g) => g('Circuit2MaxSetTempFloor'),
-    lowerName: 'Min flow', upperName: 'Max flow',
+    lowerName: 'Min flow', upperName: 'Max flow', lowerPoint: 'min flow', upperPoint: 'max flow',
     belowText: 'dropped below min flow', reachedText: 'reached max flow', fellText: 'dropped to min flow',
   },
   TempCircuit3: {
     lower: (g) => g('Circuit3MinSetTemp'),
     upper: (g) => g('Circuit3MaxSetTemp'),
-    lowerName: 'Min flow', upperName: 'Max flow',
+    lowerName: 'Min flow', upperName: 'Max flow', lowerPoint: 'min flow', upperPoint: 'max flow',
     belowText: 'dropped below min flow', reachedText: 'reached max flow', fellText: 'dropped to min flow',
   },
 };
-
-let limitKey = readPref(LIMITS_PREF, 'TempCWU');
-let charts = null;
 
 function sampleGetter(p) {
   return (name) => (typeof p.v[name] === 'number' ? p.v[name] : setting(name));
@@ -550,14 +679,12 @@ function sampleGetter(p) {
 
 function visibleSamples() {
   const from = Date.now() - rangeHours * 3600000;
-  return history.filter((s) => s.t >= from);
+  return hist.filter((s) => s.t >= from);
 }
 
 function activeSeries(samples) {
   return SERIES.filter((s) => samples.some((p) => seriesValue(s, p.v[s.key]) != null));
 }
-
-const freqValue = (p) => (typeof p.v[FREQ_KEY] === 'number' ? p.v[FREQ_KEY] : null);
 
 function niceStep(span, target) {
   const raw = span / target;
@@ -585,82 +712,6 @@ function limitEvents(samples, key, def) {
   return events;
 }
 
-function renderChart() {
-  const samples = visibleSamples();
-  const series = activeSeries(samples);
-  const limitSeries = series.find((s) => s.key === limitKey && LIMITS[s.key]);
-  const limitDef = limitSeries ? LIMITS[limitKey] : null;
-
-  renderCycles();
-  renderLimitControl(series);
-  renderLegend(series, limitSeries);
-  renderHistoryTable(samples, series);
-
-  const enough = samples.length >= 2 && series.length > 0;
-  $('chartEmpty').hidden = enough;
-  $('chartSvg').replaceChildren();
-  $('freqSvg').replaceChildren();
-  charts = null;
-  if (!enough) { hideTooltip(); $('limitSummary').textContent = ''; return; }
-
-  const W = $('chart').clientWidth;
-  const m = { left: 40, right: W < 520 ? 76 : 92 };
-  const tMax = Date.now();
-  const tMin = tMax - rangeHours * 3600000;
-  const iw = W - m.left - m.right;
-  const defrosts = findDefrosts(history).filter((d) => d.end >= tMin);
-  const frame = { W, m, iw, tMin, tMax, samples, defrosts, x: (t) => m.left + ((t - tMin) / (tMax - tMin)) * iw };
-  renderLegend(series, limitSeries, defrosts.length > 0);
-
-  const hasFreq = samples.some((p) => freqValue(p) != null);
-  $('freqTitle').hidden = !hasFreq;
-  $('freqChart').hidden = !hasFreq;
-
-  const events = limitDef ? limitEvents(samples, limitKey, limitDef) : [];
-  const parts = [drawTempChart(frame, series, limitDef, events, !hasFreq)];
-  if (hasFreq) parts.push(drawFreqChart(frame));
-  charts = { frame, series, limitSeries, limitDef, parts };
-
-  for (const part of parts) {
-    part.hit.addEventListener('pointermove', (ev) => {
-      const r = part.svg.getBoundingClientRect();
-      const t = tMin + ((ev.clientX - r.left - m.left) / iw) * (tMax - tMin);
-      showAt(nearestIndex(samples, t));
-    });
-    part.hit.addEventListener('pointerleave', hideTooltip);
-  }
-
-  renderLimitSummary(samples, limitSeries, limitDef, events);
-  if (hoverIndex != null) showAt(Math.min(hoverIndex, samples.length - 1));
-}
-
-function drawYGrid(svg, frame, y, lo, hi, step, fmt) {
-  const { m, iw } = frame;
-  for (let val = lo; val <= hi + 1e-9; val += step) {
-    const yy = Math.round(y(val)) + 0.5;
-    svg.append(svgEl('line', { class: Math.abs(val - lo) < 1e-9 ? 'baseline' : 'grid', x1: m.left, x2: m.left + iw, y1: yy, y2: yy }));
-    const t = svgEl('text', { class: 'tick', x: m.left - 8, y: yy + 4, 'text-anchor': 'end' });
-    t.textContent = fmt(val);
-    svg.append(t);
-  }
-}
-
-function drawXTicks(svg, frame, yText) {
-  const { tMin, tMax, x, W } = frame;
-  const xStep = { 1: 10, 6: 60, 24: 180 }[rangeHours] * 60000;
-  const tzOffset = new Date().getTimezoneOffset() * 60000;
-  const minGap = W < 520 ? 56 : 44;
-  let lastX = -Infinity;
-  for (let tick = Math.ceil((tMin - tzOffset) / xStep) * xStep + tzOffset; tick <= tMax; tick += xStep) {
-    const xx = x(tick);
-    if (xx - lastX < minGap) continue;
-    lastX = xx;
-    const t = svgEl('text', { class: 'tick', x: xx, y: yText, 'text-anchor': 'middle' });
-    t.textContent = fmtTime(tick);
-    svg.append(t);
-  }
-}
-
 // Path through the given points, starting a new segment across gaps in the data.
 function linePath(points, x, y) {
   let d = '';
@@ -673,12 +724,101 @@ function linePath(points, x, y) {
   return d;
 }
 
+function renderTrendControls(all) {
+  setHTML($('chips'), all.map((s) => `<button type="button" class="schip" data-series="${s.key}" aria-pressed="${!hidden.has(s.key)}" style="--c:var(${s.color})"><i class="${s.dashed ? 'dash' : ''}"></i>${esc(s.label)}</button>`).join(''));
+  const options = [...all.filter((s) => LIMITS[s.key]).map((s) => [s.key, s.label]), ['off', 'None']];
+  const sel = $('limitSel');
+  const valid = options.some(([k]) => k === limitKey) ? limitKey : 'off';
+  if (setHTML(sel, options.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')) || sel.value !== valid) sel.value = valid;
+  for (const b of document.querySelectorAll('[data-range]')) b.setAttribute('aria-pressed', String(Number(b.dataset.range) === rangeHours));
+}
+
+function renderChart() {
+  if (!isShown('p-trend')) return;
+  const samples = visibleSamples();
+  const all = activeSeries(samples);
+  renderTrendControls(all);
+  const series = all.filter((s) => !hidden.has(s.key));
+  const limitSeries = series.find((s) => s.key === limitKey && LIMITS[s.key]);
+  const limitDef = limitSeries ? LIMITS[limitKey] : null;
+  renderHistoryTable(samples, series);
+
+  const enough = samples.length >= 2 && series.length > 0;
+  const hasFreq = samples.some((p) => freqValue(p) != null);
+  $('chartEmpty').hidden = enough;
+  $('chartEmpty').textContent = samples.length < 2
+    ? 'Collecting data. The chart fills in as readings arrive.'
+    : 'Every line is switched off. Tap a name above to show it.';
+  $('chartSvg').replaceChildren();
+  $('freqSvg').replaceChildren();
+  $('freqTitle').hidden = !(samples.length >= 2 && hasFreq);
+  $('freqChart').hidden = !(samples.length >= 2 && hasFreq);
+  charts = null;
+  if (samples.length < 2) { $('readout').innerHTML = ''; $('limitSummary').textContent = ''; return; }
+
+  const W = $('charts').clientWidth;
+  if (!W) return;
+  const narrow = W < 520;
+  const m = { left: 36, right: narrow ? 46 : 100 };
+  const tMax = Date.now();
+  const tMin = tMax - rangeHours * 3600000;
+  const iw = W - m.left - m.right;
+  const defrosts = analysis().defrosts.filter((d) => d.end >= tMin);
+  const frame = { W, m, iw, tMin, tMax, samples, defrosts, narrow, x: (t) => m.left + ((t - tMin) / (tMax - tMin)) * iw };
+
+  const events = limitDef ? limitEvents(samples, limitKey, limitDef) : [];
+  const layers = [];
+  if (enough) layers.push(drawTempChart(frame, series, limitDef, events, !hasFreq));
+  if (hasFreq) layers.push(drawFreqChart(frame));
+  charts = { frame, series, limitSeries, limitDef, layers };
+
+  for (const L of layers) {
+    const move = (ev) => {
+      const r = L.svg.getBoundingClientRect();
+      const t = tMin + ((ev.clientX - r.left - m.left) / iw) * (tMax - tMin);
+      showAt(nearestIndex(samples, t));
+    };
+    L.hit.addEventListener('pointerdown', move);
+    L.hit.addEventListener('pointermove', move);
+    L.hit.addEventListener('pointerleave', (ev) => { if (ev.pointerType === 'mouse') showAt(null); });
+  }
+
+  renderLimitSummary(samples, limitSeries, limitDef, events);
+  showAt(hoverIndex != null ? Math.min(hoverIndex, samples.length - 1) : null);
+}
+
+function drawYGrid(svg, frame, y, lo, hi, step, fmt) {
+  const { m, iw } = frame;
+  for (let val = lo; val <= hi + 1e-9; val += step) {
+    const yy = Math.round(y(val)) + 0.5;
+    svg.append(svgEl('line', { class: Math.abs(val - lo) < 1e-9 ? 'base' : 'grid', x1: m.left, x2: m.left + iw, y1: yy, y2: yy }));
+    const t = svgEl('text', { class: 'tick', x: m.left - 7, y: yy + 4, 'text-anchor': 'end' });
+    t.textContent = fmt(val);
+    svg.append(t);
+  }
+}
+
+function drawXTicks(svg, frame, yText) {
+  const { tMin, tMax, x } = frame;
+  const xStep = { 1: 15, 6: 60, 24: 240 }[rangeHours] * 60000;
+  const tzOffset = new Date().getTimezoneOffset() * 60000;
+  let lastX = -Infinity;
+  for (let tick = Math.ceil((tMin - tzOffset) / xStep) * xStep + tzOffset; tick <= tMax; tick += xStep) {
+    const xx = x(tick);
+    if (xx - lastX < 56) continue;
+    lastX = xx;
+    const t = svgEl('text', { class: 'tick', x: xx, y: yText, 'text-anchor': 'middle' });
+    t.textContent = fmtTime(tick);
+    svg.append(t);
+  }
+}
+
 function drawDefrostBands(svg, frame, top, ih) {
   const { x, m, iw, tMin } = frame;
   for (const d of frame.defrosts) {
     const x1 = x(Math.max(d.start, tMin));
     const x2 = Math.min(x(d.end), m.left + iw);
-    svg.append(svgEl('rect', { class: 'defrost-band', x: x1, y: top, width: Math.max(2, x2 - x1), height: ih }));
+    svg.append(svgEl('rect', { class: 'frost', x: x1, y: top, width: Math.max(2, x2 - x1), height: ih }));
   }
 }
 
@@ -691,7 +831,7 @@ function drawPumpStrip(svg, frame) {
     if (from == null) return;
     const x1 = Math.max(x(from), m.left);
     const x2 = Math.min(x(to), m.left + iw);
-    svg.append(svgEl('rect', { class: 'pump-strip', x: x1, y: 1, width: Math.max(2, x2 - x1), height: 5, rx: 2 }));
+    svg.append(svgEl('rect', { class: 'pump', x: x1, y: 0, width: Math.max(2, x2 - x1), height: 4, rx: 2 }));
     from = null;
   };
   for (let i = 0; i < samples.length; i++) {
@@ -703,18 +843,18 @@ function drawPumpStrip(svg, frame) {
   if (samples.length) flush(samples[samples.length - 1].t);
 }
 
-function crosshairLayer(svg, frame, top, ih) {
+function crosshairLayer(svg, frame, top, ih, kind, y) {
   const cross = svgEl('line', { class: 'cross', y1: top, y2: top + ih, visibility: 'hidden' });
   const dots = svgEl('g');
-  const hit = svgEl('rect', { class: 'hit', x: frame.m.left, y: top, width: frame.iw, height: ih });
+  const hit = svgEl('rect', { class: 'hitbox', x: frame.m.left, y: top, width: frame.iw, height: ih });
   svg.append(cross, dots, hit);
-  return { cross, dots, hit };
+  return { kind, svg, y, cross, dots, hit };
 }
 
 function drawTempChart(frame, series, limitDef, events, showXTicks) {
   const svg = $('chartSvg');
-  const { W, m, iw, x, samples } = frame;
-  const H = $('chart').clientHeight;
+  const { W, m, iw, x, samples, narrow } = frame;
+  const H = narrow ? 240 : 300;
   const top = 10;
   const ih = H - top - (showXTicks ? 26 : 8);
 
@@ -729,31 +869,32 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
   for (const p of samples) for (const s of series) extend(seriesValue(s, p.v[s.key]));
   for (const [, l, u] of limits) { extend(l); extend(u); }
   if (hi - lo < 4) { const mid = (hi + lo) / 2; lo = mid - 2; hi = mid + 2; }
-  const step = niceStep(hi - lo, ih < 200 ? 4 : 5);
+  const step = niceStep(hi - lo, ih < 220 ? 4 : 5);
   lo = Math.floor(lo / step) * step;
   hi = Math.ceil(hi / step) * step;
   const y = (val) => top + (1 - (val - lo) / (hi - lo)) * ih;
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
   drawDefrostBands(svg, frame, top, ih);
   drawYGrid(svg, frame, y, lo, hi, step, (v) => `${+v.toFixed(1)}°`);
   if (showXTicks) drawXTicks(svg, frame, H - 6);
 
   // Limit band: shaded between lower and upper, dashed edges, labelled at the left
   if (limitDef && limits.length) {
-    const color = cssVar(SERIES.find((s) => s.key === limitKey).color);
+    const color = cssVar(seriesByKey(limitKey).color);
     const both = limits.filter(([, l, u]) => l != null && u != null);
     if (both.length > 1) {
       const fwd = both.map(([t, , u]) => `${x(t).toFixed(1)},${y(u).toFixed(1)}`);
       const back = both.slice().reverse().map(([t, l]) => `${x(t).toFixed(1)},${y(l).toFixed(1)}`);
-      svg.append(svgEl('path', { class: 'limit-band', d: `M${fwd.join('L')}L${back.join('L')}Z`, fill: color }));
+      svg.append(svgEl('path', { class: 'band', d: `M${fwd.join('L')}L${back.join('L')}Z`, fill: color }));
     }
     const first = limits.find(([, l, u]) => l != null || u != null);
     for (const [idx, name, dy] of [[2, limitDef.upperName, -5], [1, limitDef.lowerName, 13]]) {
       const pts = limits.map((r) => [r[0], r[idx]]);
-      svg.append(svgEl('path', { class: 'limit-line', d: linePath(pts, x, y) }));
+      svg.append(svgEl('path', { class: 'lim', d: linePath(pts, x, y) }));
       if (first && first[idx] != null) {
-        const t = svgEl('text', { class: 'limit-label', x: m.left + 6, y: y(first[idx]) + dy });
+        const t = svgEl('text', { class: 'limtxt', x: m.left + 6, y: y(first[idx]) + dy });
         t.textContent = `${name} ${+first[idx].toFixed(1)}°`;
         svg.append(t);
       }
@@ -786,22 +927,20 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
   const overflow = (ends.length ? ends[ends.length - 1].ly : 0) - (top + ih);
   if (overflow > 0) for (const e of ends) e.ly -= overflow;
   for (const e of ends) {
-    const lx = m.left + iw + 6;
-    svg.append(svgEl('line', { x1: lx, x2: lx + 10, y1: e.ly, y2: e.ly, stroke: cssVar(e.s.color), 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-opacity': e.faded ? 0.4 : 1, 'stroke-dasharray': e.s.dashed ? '3 2' : 'none' }));
-    const t = svgEl('text', { class: 'end-label', x: lx + 14, y: e.ly + 4, 'fill-opacity': e.faded ? 0.6 : 1 });
-    t.textContent = W < 520 ? `${e.val.toFixed(1)}°` : e.s.label;
+    const t = svgEl('text', { class: 'end', x: m.left + iw + 6, y: e.ly + 4, fill: cssVar(e.s.color), 'fill-opacity': e.faded ? 0.55 : 1 });
+    t.textContent = narrow ? e.val.toFixed(1) : `${e.val.toFixed(1)} ${e.s.label}`;
     svg.append(t);
   }
 
-  return { kind: 'temp', svg, y, ...crosshairLayer(svg, frame, top, ih) };
+  return crosshairLayer(svg, frame, top, ih, 'temp', y);
 }
 
 function drawFreqChart(frame) {
   const svg = $('freqSvg');
   const { W, x, samples, m, iw } = frame;
-  const H = $('freqChart').clientHeight;
-  const top = 12; // room for the PUMP_i strip above the plot
-  const ih = H - top - 26;
+  const H = 100;
+  const top = 8; // room for the PUMP_i strip above the plot
+  const ih = H - top - 24;
 
   const maxF = Math.max(10, ...samples.map(freqValue).filter((v) => v != null));
   const step = niceStep(maxF, 2);
@@ -809,10 +948,11 @@ function drawFreqChart(frame) {
   const y = (val) => top + (1 - val / hi) * ih;
 
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
   drawPumpStrip(svg, frame);
   drawDefrostBands(svg, frame, top, ih);
   drawYGrid(svg, frame, y, 0, hi, step, (v) => `${v}`);
-  drawXTicks(svg, frame, H - 6);
+  drawXTicks(svg, frame, H - 4);
 
   // Filled area per continuous run of readings
   const pts = samples.map((p) => [p.t, freqValue(p)]);
@@ -823,20 +963,20 @@ function drawFreqChart(frame) {
     const lastX = coords[coords.length - 1].split(',')[0];
     return `M${firstX},${y(0)}L${seg}L${lastX},${y(0)}Z`;
   }).join('');
-  svg.append(svgEl('path', { class: 'freq-area', d: area }));
-  svg.append(svgEl('path', { class: 'line', d: line, stroke: cssVar('--s-freq') }));
+  svg.append(svgEl('path', { class: 'farea', d: area }));
+  svg.append(svgEl('path', { class: 'fline', d: line }));
   for (const e of compressorEdges(samples)) {
-    svg.append(svgEl('circle', { class: e.kind === 'stop' ? 'stop-mark' : 'start-mark', cx: x(e.t), cy: y(0), r: 4 }));
+    svg.append(svgEl('circle', { class: e.kind === 'stop' ? 'm-stop' : 'm-start', cx: x(e.t), cy: y(0), r: 4 }));
   }
 
   const last = pts.filter(([, v]) => v != null).pop();
   if (last) {
-    const t = svgEl('text', { class: 'end-label', x: m.left + iw + 6, y: Math.min(y(last[1]) + 4, top + ih) });
-    t.textContent = `${last[1]} Hz`;
+    const t = svgEl('text', { class: 'end', x: m.left + iw + 6, y: Math.min(y(last[1]) + 4, top + ih), fill: cssVar('--s-freq') });
+    t.textContent = `${last[1]} Hz`;
     svg.append(t);
   }
 
-  return { kind: 'freq', svg, y, ...crosshairLayer(svg, frame, top, ih) };
+  return crosshairLayer(svg, frame, top, ih, 'freq', y);
 }
 
 function nearestIndex(samples, t) {
@@ -849,106 +989,57 @@ function nearestIndex(samples, t) {
   return Math.abs(samples[lo].t - t) <= Math.abs(samples[hi].t - t) ? lo : hi;
 }
 
+// Values under the crosshair, or the latest values when nothing is selected.
 function showAt(i) {
   if (!charts) return;
-  const { frame, series, limitSeries, limitDef, parts } = charts;
+  const { frame, series, limitSeries, limitDef, layers } = charts;
   hoverIndex = i;
-  const p = frame.samples[i];
+  const idx = i == null ? frame.samples.length - 1 : i;
+  const p = frame.samples[idx];
   const xx = frame.x(p.t);
-  const ring = cssVar('--surface');
-  const rows = [];
+  const ring = cssVar('--panel');
 
-  for (const part of parts) {
-    part.cross.setAttribute('x1', xx);
-    part.cross.setAttribute('x2', xx);
-    part.cross.setAttribute('visibility', 'visible');
-    part.dots.replaceChildren();
-
-    if (part.kind === 'temp') {
+  for (const L of layers) {
+    L.dots.replaceChildren();
+    if (i == null) { L.cross.setAttribute('visibility', 'hidden'); continue; }
+    L.cross.setAttribute('x1', xx);
+    L.cross.setAttribute('x2', xx);
+    L.cross.setAttribute('visibility', 'visible');
+    if (L.kind === 'temp') {
       for (const s of series) {
         const val = seriesValue(s, p.v[s.key]);
-        if (val == null) continue;
-        part.dots.append(svgEl('circle', { cx: xx, cy: part.y(val), r: 4, fill: cssVar(s.color), stroke: ring, 'stroke-width': 2 }));
-        rows.push(el('div', { class: 'row' },
-          seriesKey(s),
-          el('b', null, `${val.toFixed(1)} °C`),
-          el('span', null, s.label)));
+        if (val != null) L.dots.append(svgEl('circle', { cx: xx, cy: L.y(val), r: 3.5, fill: cssVar(s.color), stroke: ring, 'stroke-width': 1.5 }));
       }
-    } else {
-      const f = freqValue(p);
-      if (f != null) {
-        part.dots.append(svgEl('circle', { cx: xx, cy: part.y(f), r: 4, fill: cssVar('--s-freq'), stroke: ring, 'stroke-width': 2 }));
-        rows.push(el('div', { class: 'row' },
-          el('span', { class: 'key', style: `background:${cssVar('--s-freq')}` }),
-          el('b', null, `${f} Hz`),
-          el('span', null, 'Compressor')));
-      }
+    } else if (freqValue(p) != null) {
+      L.dots.append(svgEl('circle', { cx: xx, cy: L.y(freqValue(p)), r: 3.5, fill: cssVar('--s-freq'), stroke: ring, 'stroke-width': 1.5 }));
     }
   }
 
+  const f = freqValue(p);
+  const frost = defrostAt(frame.defrosts, p.t);
+  const stateText = frost ? 'defrosting (inferred)' : f == null ? '' : f > 0 ? `compressor ${f} Hz` : 'compressor off';
+  const rows = series.map((s) => {
+    const val = seriesValue(s, p.v[s.key]);
+    return `<li style="--c:var(${s.color})"><i class="${s.dashed ? 'dash' : ''}"></i><span>${esc(s.label)}</span><b>${val == null ? '—' : `${val.toFixed(1)}°`}</b></li>`;
+  });
+
+  const extra = [];
   if (limitDef) {
     const g = sampleGetter(p);
     for (const [name, val] of [[limitDef.upperName, limitDef.upper(g)], [limitDef.lowerName, limitDef.lower(g)]]) {
-      if (val == null) continue;
-      rows.push(el('div', { class: 'row limit' },
-        el('span', { class: 'key dashed' }),
-        el('b', null, `${+val.toFixed(1)} °C`),
-        el('span', null, `${name} (${limitSeries.label})`)));
+      if (val != null) extra.push([`${name} (${limitSeries.label.toLowerCase()})`, `${+val.toFixed(1)}°`, 'dash']);
     }
   }
-
-  if (defrostAt(frame.defrosts, p.t)) {
-    rows.push(el('div', { class: 'row limit' }, el('span', { class: 'key defrost' }), el('b', null, 'Defrost'), el('span', null, '(inferred)')));
-  }
-  if (typeof p.v.MODONOFF === 'number') {
-    rows.push(el('div', { class: 'row limit' }, el('span', { class: 'key' }), el('b', null, String(p.v.MODONOFF)), el('span', null, 'MODONOFF')));
-  }
   const pump = p.v[`i${PUMP_I_FLAG}`];
-  const inferred = [
-    pump == null ? null : [pump === 1 ? 'On' : 'Off', 'PUMP_i (likely)'],
-    p.v.i145 == null ? null : [`${p.v.i145} / ${p.v.i146} bar`, 'High / low pressure'],
-    p.v.i144 == null ? null : [`${p.v.i144} rpm`, 'Fan'],
-    p.v.i142 == null ? null : [`${p.v.i142} A`, 'Compressor load'],
-  ].filter(Boolean);
-  for (const [value, label] of inferred) {
-    rows.push(el('div', { class: 'row limit' }, el('span', { class: 'key' }), el('b', null, value), el('span', null, label)));
-  }
+  if (pump != null) extra.push(['PUMP_i (likely)', pump === 1 ? 'On' : 'Off']);
+  if (p.v.i145 != null) extra.push(['High / low pressure', `${p.v.i145} / ${p.v.i146} bar`]);
+  if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
+  if (p.v.i142 != null) extra.push(['Compressor load', `${p.v.i142} A`]);
+  if (typeof p.v.MODONOFF === 'number') extra.push(['MODONOFF', String(p.v.MODONOFF)]);
 
-  const tip = $('tooltip');
-  tip.replaceChildren(el('div', { class: 'when' }, fmtDateTime(p.t)), ...rows);
-  tip.hidden = false;
-  const tw = tip.offsetWidth;
-  tip.style.left = `${xx + 12 + tw > frame.W ? xx - 12 - tw : xx + 12}px`;
-}
-
-function hideTooltip() {
-  hoverIndex = null;
-  $('tooltip').hidden = true;
-  if (!charts) return;
-  for (const part of charts.parts) {
-    part.cross.setAttribute('visibility', 'hidden');
-    part.dots.replaceChildren();
-  }
-}
-
-function renderLegend(series, limitSeries, hasDefrost) {
-  $('legend').replaceChildren(...[
-    ...series.map((s) => el('span', null, seriesKey(s), s.label)),
-    limitSeries ? el('span', null, el('span', { class: 'key dashed' }), `${limitSeries.label} limits`) : null,
-    limitSeries ? el('span', null, '▼ below lower · ▲ reached upper') : null,
-    hasDefrost ? el('span', null, el('span', { class: 'key defrost' }), 'Defrost (inferred)') : null,
-  ].filter(Boolean));
-}
-
-function renderLimitControl(series) {
-  const options = [['off', 'Off'], ...series.filter((s) => LIMITS[s.key]).map((s) => [s.key, s.label])];
-  const box = $('limitSeg');
-  const sig = JSON.stringify([options, limitKey]);
-  if (box.dataset.sig === sig) return;
-  box.dataset.sig = sig;
-  box.replaceChildren(...options.map(([key, label]) => el('button', {
-    type: 'button', 'data-limit': key, 'aria-pressed': String(key === limitKey || (key === 'off' && !series.some((s) => s.key === limitKey && LIMITS[s.key]))),
-  }, label)));
+  $('readout').innerHTML = `<div class="readout-head"><b>${i == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
+    <ul>${rows.join('')}</ul>
+    ${extra.length ? `<ul class="extra">${extra.map(([l, v, k]) => `<li><i class="${k || ''}"></i><span>${esc(l)}</span><b>${esc(v)}</b></li>`).join('')}</ul>` : ''}`;
 }
 
 function renderLimitSummary(samples, limitSeries, limitDef, events) {
@@ -962,20 +1053,38 @@ function renderLimitSummary(samples, limitSeries, limitDef, events) {
   const now = reading(last.v[limitKey]);
   let where = '';
   if (now != null && lo != null && hi != null) {
-    where = now < lo ? `below ${limitDef.lowerName.toLowerCase()} ${lo}°`
-      : now >= hi ? `at or above ${limitDef.upperName.toLowerCase()} ${hi}°`
-        : `inside the ${lo}–${hi}° band`;
+    where = now < lo ? `below its ${limitDef.lowerPoint} of ${lo}°`
+      : now >= hi ? `at or above its ${limitDef.upperPoint} of ${hi}°`
+        : `inside its ${lo} to ${hi}° band`;
   }
-
+  const times = (k) => (k === 1 ? 'once' : k === 2 ? 'twice' : `${k} times`);
   const describe = (kind, text) => {
     const list = events.filter((e) => e.kind === kind);
-    return list.length ? `${text} ${list.length}× (last at ${fmtTime(list[list.length - 1].t)})` : null;
+    return list.length ? `${text} ${times(list.length)} (last at ${fmtTime(list[list.length - 1].t)})` : null;
   };
   const parts = [describe('below', limitDef.belowText), describe('reached', limitDef.reachedText)].filter(Boolean);
-  const range = rangeHours === 1 ? 'last hour' : `last ${rangeHours} h`;
+  const range = rangeHours === 1 ? 'last hour' : `last ${rangeHours} h`;
 
-  out.textContent = `${limitSeries.label}${now != null ? ` is ${now.toFixed(1)} °C${where ? `, ${where}` : ''}` : ''}. `
+  out.textContent = `${limitSeries.label}${now != null ? ` is ${fmtTemp(now)}${where ? `, ${where}` : ''}` : ''}. `
     + (parts.length ? `In the ${range} it ${parts.join(' and ')}.` : `No limit crossings in the ${range}.`);
+}
+
+function renderHistoryTable(samples, series) {
+  if (!$('tableView').open) return;
+  // Newest first, thinned to at most 120 rows
+  const stepN = Math.max(1, Math.ceil(samples.length / 120));
+  const rows = [];
+  for (let i = samples.length - 1; i >= 0; i -= stepN) {
+    const p = samples[i];
+    const f = freqValue(p);
+    const pump = p.v[`i${PUMP_I_FLAG}`];
+    rows.push(`<tr><td>${fmtDateTime(p.t)}</td>${series.map((s) => {
+      const val = seriesValue(s, p.v[s.key]);
+      return `<td class="num">${val == null ? '—' : val.toFixed(1)}</td>`;
+    }).join('')}<td class="num">${f == null ? '—' : f}</td><td class="num">${pump == null ? '—' : pump === 1 ? 'On' : 'Off'}</td></tr>`);
+  }
+  const head = `<tr><th>Time</th>${series.map((s) => `<th class="num">${esc(s.label)} (°C)</th>`).join('')}<th class="num">Compressor (Hz)</th><th class="num">PUMP_i (likely)</th></tr>`;
+  $('historyTable').innerHTML = `<thead>${head}</thead><tbody>${rows.join('')}</tbody>`;
 }
 
 // ---------- compressor cycles ----------
@@ -1024,7 +1133,7 @@ function windowBefore(samples, i, ms) {
 }
 
 function seriesIn(win, key) {
-  const s = SERIES.find((x) => x.key === key);
+  const s = seriesByKey(key);
   return win.map((p) => seriesValue(s, p.v[s.key])).filter((v) => v != null);
 }
 
@@ -1045,7 +1154,7 @@ function startCauses(samples, i, fromI) {
     if (!vals.length || lo == null) continue;
     const v = Math.min(...vals);
     if (v <= lo + NEAR_LIMIT && seriesIn(period, key).some((x) => x > lo + NEAR_LIMIT)) {
-      causes.push({ label: `${name} ${def.fellText}`, detail: `${v.toFixed(1)} °C, ${def.lowerName.toLowerCase()} ${lo} °C` });
+      causes.push({ label: `${name} ${def.fellText}`, detail: `${v.toFixed(1)}${C}, ${def.lowerName.toLowerCase()} ${lo}${C}` });
     }
   }
 
@@ -1057,13 +1166,13 @@ function startCauses(samples, i, fromI) {
     const hMax = setting('MODT4hmax');
     const hMin = setting('MODT4hmin');
     if (summerOff != null && now < summerOff && out.some((v) => v >= summerOff)) {
-      causes.push({ label: 'Outdoor dropped below summer-mode off threshold', detail: `${now.toFixed(1)} °C, threshold ${summerOff} °C` });
+      causes.push({ label: 'Outdoor dropped below summer-mode off threshold', detail: `${now.toFixed(1)}${C}, threshold ${summerOff}${C}` });
     }
     if (hMax != null && now < hMax && out.some((v) => v >= hMax)) {
-      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)} °C, upper limit ${hMax} °C` });
+      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)}${C}, upper limit ${hMax}${C}` });
     }
     if (hMin != null && now > hMin && out.some((v) => v <= hMin)) {
-      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)} °C, lower limit ${hMin} °C` });
+      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)}${C}, lower limit ${hMin}${C}` });
     }
   }
 
@@ -1087,7 +1196,7 @@ function stopCauses(samples, i, fromI) {
     const from = parseDeviceDate(a.fromDate);
     const to = parseDeviceDate(a.toDate);
     if (from && from <= t + 60000 && (!to || to >= t - 60000)) {
-      causes.push({ label: `Alarm code ${a.code}`, detail: to ? `active ${fmtTime(from)}–${fmtTime(to)}` : `active since ${fmtTime(from)}` });
+      causes.push({ label: `Alarm code ${a.code}`, detail: to ? `active ${fmtTime(from)} to ${fmtTime(to)}` : `active since ${fmtTime(from)}` });
     }
   }
 
@@ -1098,7 +1207,7 @@ function stopCauses(samples, i, fromI) {
     if (!vals.length || hi == null) continue;
     const v = Math.max(...vals);
     if (v >= hi - NEAR_LIMIT && seriesIn(period, key).some((x) => x < hi - NEAR_LIMIT)) {
-      causes.push({ label: `${name} ${def.reachedText}`, detail: `${v.toFixed(1)} °C, ${def.upperName.toLowerCase()} ${hi} °C` });
+      causes.push({ label: `${name} ${def.reachedText}`, detail: `${v.toFixed(1)}${C}, ${def.upperName.toLowerCase()} ${hi}${C}` });
     }
   }
 
@@ -1110,12 +1219,12 @@ function stopCauses(samples, i, fromI) {
     const hMax = setting('MODT4hmax');
     const hMin = setting('MODT4hmin');
     if (summer != null && outHigh >= summer) {
-      causes.push({ label: 'Outdoor above summer-mode threshold', detail: `${outHigh.toFixed(1)} °C, threshold ${summer} °C` });
+      causes.push({ label: 'Outdoor above summer-mode threshold', detail: `${outHigh.toFixed(1)}${C}, threshold ${summer}${C}` });
     } else if (hMax != null && outHigh >= hMax) {
-      causes.push({ label: 'Outdoor above heating operating limit', detail: `${outHigh.toFixed(1)} °C, limit ${hMax} °C` });
+      causes.push({ label: 'Outdoor above heating operating limit', detail: `${outHigh.toFixed(1)}${C}, limit ${hMax}${C}` });
     }
     if (hMin != null && outLow <= hMin) {
-      causes.push({ label: 'Outdoor below heating operating limit', detail: `${outLow.toFixed(1)} °C, limit ${hMin} °C` });
+      causes.push({ label: 'Outdoor below heating operating limit', detail: `${outLow.toFixed(1)}${C}, limit ${hMin}${C}` });
     }
   }
   return causes;
@@ -1168,169 +1277,279 @@ function defrostAt(defrosts, t) {
 }
 
 function defrostDetail(d) {
-  const parts = [`water out up to ${d.maxDelta} °C colder than in`];
-  if (d.outdoorMin != null) parts.push(`outdoor ${d.outdoorMin.toFixed(1)} °C`);
+  const parts = [`water out up to ${d.maxDelta}${C} colder than in`];
+  if (d.outdoorMin != null) parts.push(`outdoor ${d.outdoorMin.toFixed(1)}${C}`);
   if (typeof d.modeBefore === 'number' && d.modes.length) {
-    const changed = d.modes.some((m) => m !== d.modeBefore);
-    parts.push(changed ? `MODONOFF ${d.modeBefore} → ${d.modes.join('/')}` : `MODONOFF unchanged (${d.modeBefore})`);
+    const changed = d.modes.some((mm) => mm !== d.modeBefore);
+    parts.push(changed ? `MODONOFF ${d.modeBefore} to ${d.modes.join('/')}` : `MODONOFF unchanged (${d.modeBefore})`);
   }
   return parts.join(', ');
 }
 
-function causeList(causes, unknownLabel, unknownHint) {
-  return causes.length
-    ? causes.map((c) => el('div', { class: 'cause' }, el('b', null, c.label), ' ', el('span', null, `(${c.detail})`)))
-    : [el('div', { class: 'cause unknown' }, el('b', null, unknownLabel), ' ', el('span', null, `(${unknownHint})`))];
-}
+const TARGET_INFO = { dhw: ['Likely hot water', '--s-dhw'], buf: ['Likely buffer', '--s-buffer'] };
 
 function renderCycles() {
-  const last = history[history.length - 1];
-  const f = last ? freqValue(last) : null;
-  const cycles = findCycles(history);
-  const open = cycles.length && cycles[cycles.length - 1].stop == null ? cycles[cycles.length - 1] : null;
-  const lastStopped = [...cycles].reverse().find((c) => c.stop != null);
-  const defrosts = findDefrosts(history);
-  const activeDefrost = defrosts.find((d) => d.ongoing);
+  if (!state) return;
+  const { cycles, defrosts } = analysis();
+  const run = currentRun();
+  const now = Date.now();
 
-  let now = '';
-  if (f > 0 && activeDefrost) {
-    now = `Defrosting since ${fmtTime(activeDefrost.start)} (${fmtDuration(Date.now() - activeDefrost.start)}).`;
-  } else if (f > 0) {
-    now = `Compressor running at ${f} Hz${open && !open.beforeHistory ? ` for ${fmtDuration(Date.now() - open.start)}` : ''}.`;
-  } else if (f === 0) {
+  let nowText = '';
+  if (run.running && run.defrost) {
+    nowText = `Defrosting since ${fmtTime(run.defrost.start)} (${fmtDuration(now - run.defrost.start)}).`;
+  } else if (run.running) {
+    nowText = `Compressor running at ${run.f} Hz${run.open && !run.open.beforeHistory ? ` for ${fmtDuration(now - run.open.start)}` : ''}.`;
+  } else if (run.f === 0) {
     // An open cycle here means the real stop fell in a recording gap, so the last stop is stale.
-    now = lastStopped && !open ? `Compressor off since ${fmtTime(lastStopped.stop)} (${fmtDuration(Date.now() - lastStopped.stop)}).` : 'Compressor off.';
+    nowText = run.lastStopped && !run.open ? `Compressor off since ${fmtTime(run.lastStopped.stop)} (${fmtDuration(now - run.lastStopped.stop)}).` : 'Compressor off.';
   }
-  $('stopsNow').textContent = now;
+  $('stopsNow').textContent = nowText;
 
-  const recent = cycles.map((c, k) => ({
-    c,
-    starts: c.beforeHistory ? null : startCauses(history, c.startI, k > 0 && cycles[k - 1].stopI != null ? cycles[k - 1].stopI : 0),
-    stops: c.stop != null ? stopCauses(history, c.stopI, c.startI) : null,
-  })).slice(-5).reverse();
+  // 24 h ribbon
+  const t0 = now - DAY_MS;
+  const pct = (t) => `${(((Math.max(t, t0) - t0) / DAY_MS) * 100).toFixed(2)}%`;
+  const width = (a, b) => `${(((Math.min(b, now) - Math.max(a, t0)) / DAY_MS) * 100).toFixed(2)}%`;
+  let ribbon = '';
+  let runMs = 0;
+  for (const c of cycles) {
+    const end = c.stop != null ? c.stop : run.running ? now : hist[hist.length - 1].t;
+    if (end < t0) continue;
+    runMs += end - Math.max(c.start, t0);
+    ribbon += `<span class="r-${c.target || 'run'}" style="left:${pct(c.start)};width:${width(c.start, end)}"></span>`;
+  }
+  for (const d of defrosts) if (d.end >= t0) ribbon += `<span class="r-frost" style="left:${pct(d.start)};width:${width(d.start, d.end)}"></span>`;
+  setHTML($('ribbon'), ribbon);
+  $('ribbon').setAttribute('aria-label', `Compressor runs over the last 24 hours: ${cycles.length} run${cycles.length === 1 ? '' : 's'}, ${defrosts.length} defrost${defrosts.length === 1 ? '' : 's'}.`);
+  setHTML($('ribbonAxis'), [0, 6, 12, 18].map((h) => `<span>${fmtTime(t0 + h * 3600000)}</span>`).join('') + '<span>now</span>');
 
-  const items = recent.length
-    ? recent.map(({ c, starts, stops }) => {
-      const running = c.stop == null && f > 0;
-      const startBlock = c.beforeHistory
-        ? [el('div', { class: 'cause unknown' }, el('b', null, 'Started before the recorded history'))]
-        : causeList(starts, 'No monitored limit crossed', 'likely heating-curve demand, a schedule, room thermostat or a pause timer ending');
-      let stopBlock;
-      if (c.stop != null) stopBlock = causeList(stops, 'No monitored limit reached', 'likely a schedule, room thermostat or the controller\'s own timing');
-      else if (running) stopBlock = [el('div', { class: 'cause unknown' }, el('b', null, 'Still running'))];
-      else stopBlock = [el('div', { class: 'cause unknown' }, el('b', null, 'Stop not recorded'), ' ', el('span', null, '(data gap)'))];
+  const done = cycles.filter((c) => c.stop != null && !c.beforeHistory);
+  const avg = done.length ? done.reduce((a, c) => a + (c.stop - c.start), 0) / done.length : null;
+  setHTML($('totals'), `
+    <div><span>Runs</span><b>${cycles.length}</b></div>
+    <div><span>Time running</span><b>${cycles.length ? fmtDuration(runMs) : '—'}</b></div>
+    <div><span>Average run</span><b>${avg != null ? fmtDuration(avg) : '—'}</b></div>`);
 
-      const end = c.stop != null ? c.stop : running ? Date.now() : null;
-      const dur = end != null ? `${running ? 'running' : 'ran'} ${c.beforeHistory ? '≥ ' : ''}${fmtDuration(end - c.start)}` : '';
-      const cycleEnd = end != null ? end : Date.now();
-      const defrostPhases = defrosts
-        .filter((d) => d.start <= cycleEnd && d.end >= c.start)
-        .map((d) => el('div', { class: 'phase' },
-          el('span', { class: 'phase-label' }, '❄ Defrost'),
-          el('div', null, el('div', { class: 'cause' },
-            el('b', null, `${fmtTime(d.start)}–${d.ongoing ? 'now' : fmtTime(d.end)} (${fmtDuration(d.end - d.start)})`), ' ',
-            el('span', null, `(${defrostDetail(d)})`)))));
-      return el('li', null,
-        el('span', { class: 'when' }, c.beforeHistory ? '—' : fmtTime(c.start)),
-        el('div', null,
-          el('div', { class: 'phase' }, el('span', { class: 'phase-label' }, '▲ Started'), el('div', null, startBlock)),
-          defrostPhases,
-          el('div', { class: 'phase' },
-            el('span', { class: 'phase-label' }, c.stop != null ? `● Stopped ${fmtTime(c.stop)}` : '● Stopped'),
-            el('div', null, stopBlock))),
-        el('span', { class: 'dur' }, dur));
-    })
-    : [el('li', null, el('span', { class: 'when' }, '—'), el('div', { class: 'meta' }, 'No compressor cycles recorded in the last 24 h yet.'), el('span'))];
-
-  // The running duration ticks every minute; only flash when a cycle or cause actually changes.
-  const sig = JSON.stringify([recent.map((r) => [r.c.start, r.c.stop, r.starts, r.stops]), f > 0, defrosts.map((d) => [d.start, d.ongoing ? 0 : d.end, d.maxDelta])]);
-  const list = $('stopsList');
-  const tick = String(Math.floor(Date.now() / 60000));
-  if (list.dataset.sig === sig && list.dataset.tick !== tick) list.dataset.sig = '';
-  const quiet = list.dataset.sig === '';
-  setContent(list, items, sig);
-  if (quiet) list.classList.remove('flash');
-  list.dataset.tick = tick;
+  // List, newest first
+  const list = [...cycles].reverse();
+  const shownList = showAllCycles ? list : list.slice(0, 5);
+  const causeList = (arr, unknown, hint) => (arr && arr.length
+    ? arr.map((x) => `<dd>${esc(x.label)} <span>(${esc(x.detail)})</span></dd>`).join('')
+    : `<dd class="unknown">${esc(unknown)}${hint ? ` <span>(${esc(hint)})</span>` : ''}</dd>`);
+  const items = shownList.map((c) => {
+    const running = c.stop == null && run.running;
+    const [tagText, tagVar] = TARGET_INFO[c.target] || [null, null];
+    const end = c.stop != null ? c.stop : running ? now : null;
+    const head = `${c.beforeHistory ? 'Before 24 h ago' : fmtTime(c.start)} to ${c.stop != null ? fmtTime(c.stop) : running ? 'now' : 'unknown'}`;
+    const dur = end != null ? `${running ? 'running' : 'ran'} ${c.beforeHistory ? 'over ' : ''}${fmtDuration(end - c.start)}` : '';
+    const cycleEnd = end != null ? end : now;
+    const frosts = defrosts.filter((d) => d.start <= cycleEnd && d.end >= c.start)
+      .map((d) => `<dt>Defrost</dt><dd>${fmtTime(d.start)} to ${d.ongoing ? 'now' : fmtTime(d.end)}, ${fmtDuration(d.end - d.start)} <span>(${esc(defrostDetail(d))})</span></dd>`).join('');
+    let stopBlock;
+    if (c.stop != null) stopBlock = causeList(c.stops, 'No monitored limit reached', 'likely a schedule, room thermostat or the controller\'s own timing');
+    else if (running) stopBlock = '<dd class="unknown">Still running</dd>';
+    else stopBlock = '<dd class="unknown">Stop not recorded <span>(data gap)</span></dd>';
+    return `<li class="cyc${running ? ' running' : ''}"${tagVar ? ` style="--c:var(${tagVar})"` : ''}>
+      <div class="cyc-head"><b>${head}</b>${dur ? `<span class="dur">${dur}</span>` : ''}${tagText ? `<span class="tag">${tagText}</span>` : ''}</div>
+      <dl class="why">
+        <dt>Started</dt>${c.beforeHistory ? '<dd class="unknown">Before the recorded history</dd>' : causeList(c.starts, 'No monitored limit crossed', 'likely heating-curve demand, a schedule, room thermostat or a pause timer ending')}
+        ${frosts}
+        <dt>Stopped</dt>${stopBlock}
+      </dl></li>`;
+  });
+  // Running durations tick every minute; compare structure only.
+  setHTML($('cycleList'), items.length ? items.join('') : '<li class="cyc-empty">No compressor cycles recorded in the last 24 hours yet.</li>');
+  const more = $('cycMore');
+  more.hidden = list.length <= 5;
+  more.textContent = showAllCycles ? 'Show the latest 5' : `Show all ${list.length}`;
 }
 
-function renderHistoryTable(samples, series) {
-  const table = $('historyTable');
-  if (!table.closest('details').open) return;
-  // Newest first, thinned to at most 120 rows
-  const stepN = Math.max(1, Math.ceil(samples.length / 120));
-  const rows = [];
-  for (let i = samples.length - 1; i >= 0; i -= stepN) {
-    const p = samples[i];
-    const f = freqValue(p);
-    rows.push(el('tr', null,
-      el('td', null, fmtDateTime(p.t)),
-      series.map((s) => {
-        const val = seriesValue(s, p.v[s.key]);
-        return el('td', { class: 'num' }, val == null ? '—' : val.toFixed(1));
-      }),
-      el('td', { class: 'num' }, f == null ? '—' : String(f)),
-      el('td', { class: 'num' }, p.v[`i${PUMP_I_FLAG}`] == null ? '—' : p.v[`i${PUMP_I_FLAG}`] === 1 ? 'On' : 'Off')));
-  }
-  const head = el('tr', null,
-    el('th', null, 'Time'),
-    series.map((s) => el('th', { class: 'num' }, `${s.label} (°C)`)),
-    el('th', { class: 'num' }, 'Compressor (Hz)'),
-    el('th', { class: 'num' }, 'PUMP_i (likely)'));
-  table.replaceChildren(el('thead', null, head), el('tbody', null, rows));
+// ---------- bottom sheet: details and editing ----------
+
+const sheet = $('sheet');
+let sheetCtx = null; // { node } | { edit, from, view, value, error, busy, result }
+
+function sparkline(key, lim) {
+  const s = seriesByKey(key);
+  const pts = hist.map((p) => [p.t, seriesValue(s, p.v[key])]).filter(([, v]) => v != null);
+  if (pts.length < 2) return '<p class="sheet-note">Not enough history yet to draw a trend.</p>';
+  const W = 520;
+  const Hh = 72;
+  let lo = Math.min(...pts.map((p) => p[1]));
+  let hi = Math.max(...pts.map((p) => p[1]));
+  if (lim) { lo = Math.min(lo, lim[0]); hi = Math.max(hi, lim[1]); }
+  const pad = (hi - lo) * 0.12 || 1;
+  lo -= pad; hi += pad;
+  const t0 = pts[0][0];
+  const t1 = pts[pts.length - 1][0];
+  const x = (t) => ((t - t0) / Math.max(1, t1 - t0)) * W;
+  const y = (v) => Hh - ((v - lo) / (hi - lo)) * Hh;
+  const d = linePath(pts, x, y);
+  const col = tColor(pts[pts.length - 1][1]);
+  const band = lim ? `<rect x="0" y="${y(lim[1]).toFixed(1)}" width="${W}" height="${(y(lim[0]) - y(lim[1])).toFixed(1)}" fill="${col}" fill-opacity="0.12"/>
+    <line class="lim" x1="0" x2="${W}" y1="${y(lim[1]).toFixed(1)}" y2="${y(lim[1]).toFixed(1)}" vector-effect="non-scaling-stroke"/>
+    <line class="lim" x1="0" x2="${W}" y1="${y(lim[0]).toFixed(1)}" y2="${y(lim[0]).toFixed(1)}" vector-effect="non-scaling-stroke"/>` : '';
+  const last = pts[pts.length - 1];
+  const hours = Math.max(1, Math.round((t1 - t0) / 3600000));
+  return `<div class="spark"><svg viewBox="0 0 ${W} ${Hh}" preserveAspectRatio="none" aria-hidden="true">${band}
+    <path d="${d}" fill="none" stroke="${col}" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+    <circle cx="${x(last[0]).toFixed(1)}" cy="${y(last[1]).toFixed(1)}" r="4" fill="${col}"/></svg>
+    <div class="ribbon-axis"><span>${hours} h ago</span><span>now</span></div></div>`;
 }
 
-// ---------- editing ----------
+// One setting as a row: a button when it can be changed, plain text otherwise, nothing when absent.
+function setRow(name, label, hint) {
+  if (!name || setting(name) == null) return '';
+  const lbl = `<span class="lbl">${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</span>`;
+  const val = `<span class="v">${esc(fmtParam(name, setting(name)))}</span>`;
+  return isWritable(name)
+    ? `<li><button type="button" class="set-row" data-edit="${esc(name)}">${lbl}${val}<span class="go">Change</span></button></li>`
+    : `<li><div class="set-row">${lbl}${val}</div></li>`;
+}
+const readRow = (label, val, hint) => `<li><div class="set-row"><span class="lbl">${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</span><span class="v">${esc(val)}</span></div></li>`;
+const sheetHero = (t, text) => `<div class="sheet-hero"><span class="n-temp">${t == null ? '—' : `${t.toFixed(1)}<sup>°C</sup>`}</span><p>${esc(text)}</p></div>`;
+const firstSetting = (...names) => names.find((nm) => setting(nm) != null);
 
-let editing = null; // { name, s, value }
+function nodeSheet(id) {
+  const v = (state && state.values) || {};
+  if (id === 'outdoor') {
+    const t = reading(v.TempWthr);
+    const outs = hist.map((p) => reading(p.v.TempWthr)).filter((x) => x != null);
+    const range = outs.length > 1 ? `Recorded range ${Math.min(...outs).toFixed(1)} to ${Math.max(...outs).toFixed(1)}${C}.` : '';
+    return ['Outdoor air', sheetHero(t, `Weather sensor. ${range}`) + sparkline('TempWthr')
+      + `<ul class="set-list">${setRow('SummerOn', 'Summer mode on above', 'Heating stops while it stays warmer than this')}${setRow('SummerOff', 'Summer mode off below')}${setRow('MODT4hmax', 'Heating allowed up to')}${setRow('MODT4hmin', 'Heating allowed down to')}</ul>`];
+  }
+  if (id === 'hp') {
+    const f = typeof v[FREQ_KEY] === 'number' ? v[FREQ_KEY] : null;
+    const inT = reading(v.MODwaterinlettemp);
+    const outT = reading(v.MODwateroutlettemp);
+    const rise = inT != null && outT != null ? ` The water warms by ${(outT - inT).toFixed(1)}${C} on the way through.` : '';
+    const text = f > 0 ? `Running at ${f} Hz. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.${rise}` : f === 0 ? `Idle. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.` : '';
+    return ['Heat pump', sheetHero(outT, text) + sparkline('MODwateroutlettemp')
+      + `<ul class="set-list">${hpDetailRows().map(([l, val, n]) => readRow(l, val, n)).join('')}</ul>
+      <p class="sheet-note">These values are worked out from how they behave. The controller doesn't name them.</p>`];
+  }
+  if (id === 'dhw') {
+    const set = setting('HDWTSetPoint');
+    const hyst = setting('HDWTSetPointDownHist');
+    const lim = set != null && hyst != null ? [set - hyst, set] : null;
+    const text = lim ? `Reheats when it drops below ${lim[0]}${C} and stops at ${lim[1]}${C}. The shaded band is that range.` : 'Hot water tank sensor.';
+    return ['Hot water tank', sheetHero(reading(v.TempCWU), text) + sparkline('TempCWU', lim)
+      + `<ul class="set-list">${setRow('HDWTSetPoint', 'Target')}${setRow('HDWTSetPointDownHist', 'Reheat hysteresis', 'How far it may cool before reheating')}
+        ${setRow('CirculationTempStart', 'Circulation start temperature')}${setRow('CirculationTimework', 'Circulation run time')}${setRow('CirculationTimestop', 'Circulation pause time')}</ul>`];
+  }
+  if (id === 'buf') {
+    const set = setting('BuforsetPoint');
+    const hyst = setting('BuforSetTempDownHist');
+    const lim = set != null && hyst != null ? [set - hyst, set] : null;
+    const top = reading(v.TempBuforUp);
+    const text = `Bottom sensor.${top != null ? ` The top reads ${fmtTemp(top)}.` : ''}${lim ? ` Reheats below ${lim[0]}${C}.` : ''}`;
+    return ['Buffer tank', sheetHero(reading(v.TempBuforDown), text) + sparkline('TempBuforDown', lim)
+      + `<ul class="set-list">${setRow('BuforsetPoint', 'Target')}${setRow('BuforSetTempDownHist', 'Reheat hysteresis')}${setRow('HeatSourceTempIncBuffer', 'Heat source boost for buffer')}${setRow('HeatSourceTempInc', 'Heat source boost for circuits')}</ul>`];
+  }
+  const n = Number(id.slice(1));
+  const p = (sfx) => `Circuit${n}${sfx}`;
+  const tempKey = n === 1 ? 'Circuit1CurrentTemp' : `TempCircuit${n}`;
+  const roomKey = n === 1 ? 'Circuit1thermostat' : `Circuit${n}thermostatTemp`;
+  const room = circuitReading(v[roomKey]);
+  const type = CIRCUIT_TYPE[setting(p('TypeSettings'))];
+  const mode = setting(p('WorkState'));
+  const ms = state && state.settings && state.settings[p('WorkState')];
+  let modeUI = '';
+  if (mode != null && isWritable(p('WorkState'))) {
+    const opts = [];
+    for (let k = ms.min; k <= ms.max; k++) if (WORK_STATE[k]) opts.push(k);
+    opts.sort((a, b) => (a === 0) - (b === 0) || a - b); // Off last
+    modeUI = `<div class="seg mode-seg" role="group" aria-label="Circuit ${n} mode">${opts.map((k) => `<button type="button" data-mode="${n}:${k}" aria-pressed="${mode === k}">${WORK_STATE[k]}</button>`).join('')}</div>`;
+  }
+  const text = `${type ? `${type}. ` : ''}Flow temperature.${room != null ? ` Room ${fmtTemp(room)}.` : ''}`;
+  return [`Circuit ${n}`, sheetHero(circuitReading(v[tempKey]), text) + modeUI + sparkline(tempKey)
+    + `<ul class="set-list">${modeUI ? '' : setRow(p('WorkState'), 'Mode')}${setRow(p('ComfortTemp'), 'Comfort room temperature')}${setRow(p('EcoTemp'), 'Eco room temperature')}
+      ${setRow(p('BaseTemp'), 'Base flow temperature')}${setRow(firstSetting(p('MinSetTempFloor'), p('MinSetTemp'), p('MinSetTempRad')), 'Min flow temperature')}
+      ${setRow(firstSetting(p('MaxSetTempFloor'), p('MaxSetTemp'), p('MaxSetTempRad')), 'Max flow temperature')}
+      ${setRow(p('CurveFloor'), 'Heating curve')}${setRow(p('Curveshift'), 'Curve shift')}</ul>`];
+}
+
+function openNode(id) {
+  sheetCtx = { node: id };
+  paintSheet();
+  if (!sheet.open) sheet.showModal();
+}
 
 function decimalsOf(step) {
   return step < 1 ? (String(step).split('.')[1] || '').length : 0;
 }
 
-function openEditor(name) {
+function openEdit(name, from, value) {
   const s = state && state.settings && state.settings[name];
   if (!s || !isWritable(name)) return;
-  editing = { name, s };
-
-  $('editTitle').textContent = paramLabel(name);
-  $('editSub').textContent = `${name} · currently ${fmtParam(name, s.value)}`;
-  $('editError').textContent = '';
-
-  const isMode = /WorkState$/.test(name);
-  $('editNumber').hidden = isMode;
-  $('editSelect').hidden = !isMode;
-  if (isMode) {
-    const opts = [];
-    for (let v = s.min; v <= s.max; v++) opts.push(el('option', { value: v }, WORK_STATE[v] ? `${WORK_STATE[v]} (${v})` : String(v)));
-    $('editSelect').replaceChildren(...opts);
-    $('editSelect').value = String(s.value);
-    $('editHint').textContent = 'Mode names follow the ecoMAX panel convention; the number is what the controller stores.';
-  } else {
-    const input = $('editValue');
-    input.min = s.min;
-    input.max = s.max;
-    input.step = s.step;
-    input.value = Number(s.value).toFixed(decimalsOf(s.step));
-    $('editUnit').textContent = paramUnit(name);
-    $('editHint').textContent = `Allowed ${s.min} to ${s.max}${paramUnit(name) ? ` ${paramUnit(name)}` : ''}, in steps of ${s.step}.`;
-  }
-
-  showEditView('input');
-  $('editDialog').showModal();
-  (isMode ? $('editSelect') : $('editValue')).focus();
+  sheetCtx = { edit: name, from, view: value != null ? 'confirm' : 'input', value: value != null ? value : s.value, error: '' };
+  paintSheet();
+  if (!sheet.open) sheet.showModal();
+  const focus = sheet.querySelector('#editValue, input[name="opt"]:checked, [data-act="apply"]');
+  if (focus) focus.focus();
 }
 
-function showEditView(view) {
-  $('editInputView').hidden = view !== 'input';
-  $('editConfirmView').hidden = view !== 'confirm';
-  $('editResultView').hidden = view !== 'result';
+function refreshSheet() {
+  if (sheet.open && sheetCtx && sheetCtx.node) paintSheet();
+}
+
+const ICON_OK = '<svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>';
+const ICON_BAD = '<svg viewBox="0 0 24 24"><path d="M12 7v6M12 17v.5"/></svg>';
+
+function paintSheet() {
+  const ctx = sheetCtx;
+  if (ctx.node) {
+    const [title, body] = nodeSheet(ctx.node);
+    $('sheetTitle').textContent = title;
+    setHTML($('sheetBody'), body);
+    return;
+  }
+  const name = ctx.edit;
+  const s = state.settings[name];
+  const unit = paramUnit(name);
+  const isMode = /WorkState$/.test(name);
+  $('sheetTitle').textContent = paramLabel(name);
+  const backLabel = ctx.from ? 'Back' : 'Cancel';
+  let html;
+  if (ctx.view === 'input') {
+    let inner;
+    if (isMode) {
+      const opts = [];
+      for (let k = s.min; k <= s.max; k++) opts.push(k);
+      inner = `<div class="opt-list" role="radiogroup" aria-label="${esc(paramLabel(name))}">${opts.map((k) => `<label class="opt"><input type="radio" name="opt" value="${k}" ${Number(ctx.value) === k ? 'checked' : ''}><span>${esc(WORK_STATE[k] || String(k))}<small>${esc(WORK_STATE_HINT[k] || `Value ${k}`)}</small></span></label>`).join('')}</div>
+        <p class="range-hint">Mode names follow the ecoMAX panel convention.</p>`;
+    } else {
+      inner = `<div class="stepper">
+          <button type="button" class="step-btn" data-step="-1" aria-label="Decrease">−</button>
+          <span class="step-input"><input type="number" id="editValue" inputmode="decimal" min="${s.min}" max="${s.max}" step="${s.step}" value="${Number(ctx.value).toFixed(decimalsOf(s.step))}" aria-describedby="editHint editError" aria-label="${esc(paramLabel(name))}">${unit ? `<span>${esc(unit)}</span>` : ''}</span>
+          <button type="button" class="step-btn" data-step="1" aria-label="Increase">+</button>
+        </div>
+        <p class="range-hint" id="editHint">Now ${esc(fmtParam(name, s.value))}. Allowed ${s.min} to ${s.max}${unit ? ` ${esc(unit)}` : ''}, in steps of ${s.step}.</p>`;
+    }
+    html = `<form id="editForm" novalidate><p class="edit-sub">${esc(name)}</p>${inner}
+      <p class="error" id="editError" role="alert">${esc(ctx.error || '')}</p>
+      <div class="sheet-actions"><button type="button" class="btn" data-act="back">${backLabel}</button><button type="submit" class="btn primary">Review change</button></div></form>`;
+  } else if (ctx.view === 'confirm') {
+    html = `<p class="confirm">Change ${esc(lowerFirst(paramLabel(name)))} from <b>${esc(fmtParam(name, s.value))}</b> to <b>${esc(fmtParam(name, ctx.value))}</b>?</p>
+      <p class="muted small">This is sent to the heat pump controller and takes effect straight away. It's also written to the change log.</p>
+      <div class="sheet-actions"><button type="button" class="btn" data-act="${isMode && ctx.from && ctx.fromMode ? 'back' : 'edit'}" ${ctx.busy ? 'disabled' : ''}>Back</button>
+        <button type="button" class="btn primary" data-act="apply" ${ctx.busy ? 'disabled' : ''}>${ctx.busy ? 'Saving…' : 'Apply change'}</button></div>`;
+  } else {
+    const r = ctx.result;
+    html = `<div class="result ${r.ok ? 'ok' : 'bad'}" role="status"><i aria-hidden="true">${r.ok ? ICON_OK : ICON_BAD}</i><span>${esc(r.text)}</span></div>
+      <div class="sheet-actions">${ctx.from ? `<button type="button" class="btn" data-act="back">Back to ${esc(lowerFirst(nodeSheet(ctx.from)[0]))}</button>` : ''}<button type="button" class="btn primary" data-act="close">Done</button></div>`;
+  }
+  $('sheetBody').innerHTML = html;
+  $('sheetBody').dataset.html = '';
 }
 
 function readEditorValue() {
-  const { name, s } = editing;
-  const raw = /WorkState$/.test(name) ? $('editSelect').value : $('editValue').value;
-  const v = Number(String(raw).replace(',', '.'));
-  if (raw === '' || !Number.isFinite(v)) return { error: 'Enter a number.' };
+  const { edit: name } = sheetCtx;
+  const s = state.settings[name];
+  const isMode = /WorkState$/.test(name);
+  const raw = isMode ? (sheet.querySelector('input[name="opt"]:checked') || {}).value : $('editValue').value;
+  const v = Number(String(raw == null ? '' : raw).replace(',', '.'));
+  if (raw == null || raw === '' || !Number.isFinite(v)) return { error: isMode ? 'Choose a mode.' : 'Enter a number.' };
   if (v < s.min || v > s.max) return { error: `Must be between ${s.min} and ${s.max}.` };
   const n = v / s.step;
   if (Math.abs(n - Math.round(n)) > 1e-6) return { error: `Use steps of ${s.step}.` };
@@ -1338,60 +1557,76 @@ function readEditorValue() {
   return { value: +v.toFixed(decimalsOf(s.step)) };
 }
 
-function stepEditor(dir) {
-  const { s } = editing;
-  const input = $('editValue');
-  const cur = Number(input.value);
-  const next = Math.min(s.max, Math.max(s.min, (Number.isFinite(cur) ? cur : s.value) + dir * s.step));
-  input.value = next.toFixed(decimalsOf(s.step));
-  $('editError').textContent = '';
+async function applyEdit() {
+  const ctx = sheetCtx;
+  const name = ctx.edit;
+  ctx.busy = true;
+  paintSheet();
+  try {
+    const data = await api('/api/param', { name, value: ctx.value });
+    ctx.result = data.confirmed
+      ? { ok: true, text: `Saved. The controller now reports ${fmtParam(name, data.value)}.` }
+      : { ok: false, text: `The controller accepted the request but still reports ${fmtParam(name, data.value)}. It may be locked by the current mode, or this setting may need changing on the panel.` };
+  } catch (e) {
+    ctx.result = { ok: false, text: `Not saved: ${e.message}` };
+  }
+  ctx.busy = false;
+  if (sheetCtx !== ctx) return; // the sheet moved on while saving
+  ctx.view = 'result';
+  paintSheet();
+  const done = sheet.querySelector('[data-act="close"]');
+  if (done) done.focus();
 }
 
-function reviewEdit(ev) {
+sheet.addEventListener('click', (ev) => {
+  // Handlers below re-render the sheet, detaching ev.target; keep the click from reaching the page handler.
+  ev.stopPropagation();
+  if (ev.target === sheet) { sheet.close(); return; }
+  const ctx = sheetCtx;
+  if (!ctx) return;
+  const ed = ev.target.closest('[data-edit]');
+  if (ed) { openEdit(ed.dataset.edit, ctx.node || ctx.from); return; }
+  const md = ev.target.closest('[data-mode]');
+  if (md) {
+    const [n, k] = md.dataset.mode.split(':').map(Number);
+    if (setting(`Circuit${n}WorkState`) !== k) {
+      openEdit(`Circuit${n}WorkState`, ctx.node, k);
+      if (sheetCtx.edit) { sheetCtx.fromMode = true; paintSheet(); }
+    }
+    return;
+  }
+  const st = ev.target.closest('[data-step]');
+  if (st) {
+    const s = state.settings[ctx.edit];
+    const input = $('editValue');
+    const cur = Number(String(input.value).replace(',', '.'));
+    const next = Math.min(s.max, Math.max(s.min, (Number.isFinite(cur) ? cur : s.value) + Number(st.dataset.step) * s.step));
+    input.value = next.toFixed(decimalsOf(s.step));
+    ctx.value = Number(input.value);
+    $('editError').textContent = '';
+    return;
+  }
+  const act = ev.target.closest('[data-act]');
+  if (!act) return;
+  const a = act.dataset.act;
+  if (a === 'back') { if (ctx.from) openNode(ctx.from); else sheet.close(); } else if (a === 'edit') { ctx.view = 'input'; ctx.error = ''; paintSheet(); } else if (a === 'apply') applyEdit();
+  else if (a === 'close') sheet.close();
+});
+sheet.addEventListener('submit', (ev) => {
   ev.preventDefault();
   const r = readEditorValue();
-  if (r.error) { $('editError').textContent = r.error; return; }
-  editing.value = r.value;
-  const { name, s } = editing;
-  $('editConfirmText').textContent = `Change ${paramLabel(name).toLowerCase()} from ${fmtParam(name, s.value)} to ${fmtParam(name, r.value)}?`;
-  showEditView('confirm');
-  $('editConfirm').focus();
-}
-
-async function applyEdit() {
-  const { name, value } = editing;
-  const btn = $('editConfirm');
-  btn.disabled = true;
-  $('editBack').disabled = true;
-  btn.textContent = 'Saving…';
-
-  const result = $('editResult');
-  try {
-    const res = await fetch('/api/param', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, value }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
-    if (data.confirmed) {
-      result.className = 'result ok';
-      result.textContent = `Saved. The controller now reports ${fmtParam(name, data.value)}.`;
-    } else {
-      result.className = 'result bad';
-      result.textContent = `The controller accepted the request but still reports ${fmtParam(name, data.value)}. It may be locked by the current mode, or this setting may need to be changed on the panel.`;
-    }
-  } catch (e) {
-    result.className = 'result bad';
-    result.textContent = `Not saved: ${e.message}`;
-  } finally {
-    btn.disabled = false;
-    $('editBack').disabled = false;
-    btn.textContent = 'Apply change';
-  }
-  showEditView('result');
-  $('editDone').focus();
-}
+  if (r.error) { sheetCtx.error = r.error; $('editError').textContent = r.error; return; }
+  sheetCtx.value = r.value;
+  sheetCtx.view = 'confirm';
+  paintSheet();
+  sheet.querySelector('[data-act="apply"]').focus();
+});
+sheet.addEventListener('input', (ev) => {
+  if (ev.target.id === 'editValue') { $('editError').textContent = ''; sheetCtx.error = ''; }
+  if (ev.target.name === 'opt') sheetCtx.value = Number(ev.target.value);
+});
+sheet.addEventListener('close', () => { sheetCtx = null; });
+$('sheetClose').addEventListener('click', () => sheet.close());
 
 // ---------- parameter snapshots ----------
 
@@ -1409,21 +1644,22 @@ async function api(url, body) {
   return data;
 }
 
+function snapMsg(text, kind = '') {
+  const node = $('snapMsg');
+  node.className = `status-msg ${kind}`.trim();
+  node.textContent = text;
+}
+
 async function loadSnapshots() {
   try {
     const list = await api('/api/snapshots');
-    const rows = list.map((s) => el('tr', null,
-      el('td', null, fmtDateTime(s.t)),
-      el('td', null, s.note || el('span', { class: 'meta' }, '—')),
-      el('td', { class: 'num' }, `${s.count} settings`),
-      el('td', null,
-        el('button', { type: 'button', class: 'btn small', 'data-snap': s.id }, 'Compare'), ' ',
-        el('a', { class: 'btn small', href: `/api/snapshots/${s.id}`, download: `econet-${s.id}.json` }, 'Download'))));
-    $('snapList').replaceChildren(rows.length
-      ? el('tbody', null, rows)
-      : el('tbody', null, el('tr', null, el('td', { class: 'meta' }, 'No snapshots saved yet.'))));
+    $('snapCount').textContent = list.length ? `${list.length}` : '';
+    setHTML($('snapList'), list.length
+      ? list.map((s) => `<li><div class="main"><b>${esc(s.note || 'No note')}</b><span>${fmtDateTime(s.t)}, ${s.count} settings</span></div>
+        <div class="act"><button type="button" class="btn slim" data-snap="${esc(s.id)}">Compare</button><a class="btn slim" href="/api/snapshots/${encodeURIComponent(s.id)}" download="econet-${esc(s.id)}.json">Download</a></div></li>`).join('')
+      : '<li class="empty">No snapshots saved yet.</li>');
   } catch (e) {
-    $('snapMsg').textContent = `Could not list snapshots: ${e.message}`;
+    snapMsg(`Could not list snapshots: ${e.message}`, 'bad');
   }
 }
 
@@ -1432,11 +1668,11 @@ async function saveSnapshot(ev) {
   $('snapSave').disabled = true;
   try {
     const s = await api('/api/snapshots', { note: $('snapNote').value.trim() });
-    $('snapMsg').textContent = `Saved ${s.count} settings at ${fmtDateTime(s.t)}.`;
+    snapMsg(`Saved ${s.count} settings at ${fmtDateTime(s.t)}.`, 'ok');
     $('snapNote').value = '';
     loadSnapshots();
   } catch (e) {
-    $('snapMsg').textContent = `Not saved: ${e.message}`;
+    snapMsg(`Not saved: ${e.message}`, 'bad');
   } finally {
     $('snapSave').disabled = false;
   }
@@ -1444,15 +1680,17 @@ async function saveSnapshot(ev) {
 
 async function compareSnapshot(id) {
   try {
-    snapOpen = await api(`/api/snapshots/${id}`);
+    snapOpen = await api(`/api/snapshots/${encodeURIComponent(id)}`);
   } catch (e) {
-    $('snapMsg').textContent = `Could not open snapshot: ${e.message}`;
+    snapMsg(`Could not open snapshot: ${e.message}`, 'bad');
     return;
   }
-  $('snapResult').textContent = '';
+  snapOpen.confirming = false;
+  snapOpen.result = null;
   $('snapCompare').hidden = false;
+  $('snapCompare').dataset.open = '1';
   renderSnapDiff();
-  $('snapCompare').scrollIntoView({ block: 'nearest' });
+  $('snapCompare').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
 // Settings whose saved value differs from the controller now (or that exist on one side only).
@@ -1466,58 +1704,64 @@ function snapDiffs() {
 }
 
 function renderSnapDiff() {
+  if (!snapOpen) return;
+  const box = $('snapCompare');
+  // Keep the user's ticks across re-renders.
+  const prev = new Map([...box.querySelectorAll('[data-restore]')].map((b) => [b.dataset.restore, b.checked]));
   const diffs = snapDiffs();
-  const label = snapOpen.note ? `${fmtDateTime(snapOpen.t)} · ${snapOpen.note}` : fmtDateTime(snapOpen.t);
-  $('snapCompareTitle').textContent = diffs.length
-    ? `${diffs.length} difference${diffs.length === 1 ? '' : 's'} from snapshot ${label}`
-    : `Controller matches snapshot ${label}`;
-  const head = el('tr', null, el('th', null, ''), el('th', null, 'Parameter'), el('th', { class: 'num' }, 'Saved'), el('th', { class: 'num' }, 'Now'));
-  const rows = diffs.map((d) => {
-    const label = paramLabel(d.name);
-    const box = el('input', { type: 'checkbox', 'data-restore': d.name, 'aria-label': `Restore ${label}` });
-    if (d.restorable) box.checked = true; else box.disabled = true;
-    return el('tr', null,
-      el('td', null, box),
-      el('td', null, label !== d.name ? [label, el('div', { class: 'meta' }, d.name)] : d.name,
-        d.restorable ? null : el('div', { class: 'meta' }, d.saved && d.now ? 'read-only' : d.saved ? 'not on controller now' : 'not in snapshot')),
-      el('td', { class: 'num' }, d.saved ? fmtParam(d.name, d.saved.value) : '—'),
-      el('td', { class: 'num' }, d.now ? fmtParam(d.name, d.now.value) : '—'));
-  });
-  $('snapDiff').replaceChildren(el('thead', null, head), el('tbody', null, rows));
-  $('snapRestore').hidden = !diffs.some((d) => d.restorable);
+  const label = snapOpen.note ? `${snapOpen.note}, ${fmtDateTime(snapOpen.t)}` : fmtDateTime(snapOpen.t);
+  const picked = diffs.filter((d) => d.restorable && (prev.has(d.name) ? prev.get(d.name) : true)).length;
+  const r = snapOpen.result;
+  box.innerHTML = `<h3>${esc(label)}</h3>
+    <p class="muted small">${diffs.length ? `${diffs.length} setting${diffs.length === 1 ? ' differs' : 's differ'} from the controller now.${diffs.some((d) => d.restorable) ? ' Tick the ones to restore.' : ''}` : 'Every setting matches the controller now.'}</p>
+    ${diffs.map((d) => {
+      const lbl = paramLabel(d.name);
+      const note = d.restorable ? '' : d.saved && d.now ? 'read-only' : d.saved ? 'not on the controller now' : 'not in this snapshot';
+      const checked = d.restorable && (prev.has(d.name) ? prev.get(d.name) : true);
+      return `<label class="diff-row"><input type="checkbox" data-restore="${esc(d.name)}" ${checked ? 'checked' : ''} ${d.restorable ? '' : 'disabled'} aria-label="Restore ${esc(lbl)}">
+        <span class="main"><b>${esc(lbl)}</b><span>${lbl !== d.name ? esc(d.name) : ''}${note ? `${lbl !== d.name ? ', ' : ''}${note}` : ''}</span></span>
+        <span class="vals"><s>${esc(d.now ? fmtParam(d.name, d.now.value) : '—')}</s> to <b>${esc(d.saved ? fmtParam(d.name, d.saved.value) : '—')}</b></span></label>`;
+    }).join('')}
+    ${snapOpen.confirming
+      ? `<p class="confirm">Send ${picked} saved value${picked === 1 ? '' : 's'} to the heat pump controller? They take effect straight away.</p>
+        <div class="sheet-actions"><button type="button" class="btn" data-snap-act="cancel" ${snapOpen.busy ? 'disabled' : ''}>Back</button><button type="button" class="btn primary" data-snap-act="restore" ${snapOpen.busy ? 'disabled' : ''}>${snapOpen.busy ? 'Restoring…' : 'Restore'}</button></div>`
+      : `<div class="sheet-actions">${diffs.some((d) => d.restorable) ? '<button type="button" class="btn primary" data-snap-act="review">Restore selected</button>' : ''}<button type="button" class="btn" data-snap-act="close">Close</button></div>`}
+    ${r ? `<p class="status-msg ${r.ok ? 'ok' : 'bad'}" role="status">${esc(r.text)}</p>` : ''}`;
 }
 
 async function restoreSnapshot() {
-  const names = [...document.querySelectorAll('[data-restore]:checked')].map((b) => b.dataset.restore);
-  if (!names.length) { $('snapResult').textContent = 'Select at least one setting.'; return; }
-  if (!confirm(`Send ${names.length} saved value${names.length === 1 ? '' : 's'} to the heat pump controller? They take effect immediately.`)) return;
-  const btn = $('snapRestore');
-  btn.disabled = true;
-  btn.textContent = 'Restoring…';
-  const out = $('snapResult');
-  out.className = 'result';
-  out.textContent = `Writing ${names.length} setting(s), a few seconds each…`;
+  const names = [...$('snapCompare').querySelectorAll('[data-restore]:checked')].map((b) => b.dataset.restore);
+  if (!names.length) { snapOpen.confirming = false; snapOpen.result = { ok: false, text: 'Tick at least one setting.' }; renderSnapDiff(); return; }
+  snapOpen.busy = true;
+  renderSnapDiff();
   try {
     const results = await api('/api/snapshots/restore', { id: snapOpen.id, names });
-    const bad = results.filter((r) => r.error || !r.confirmed);
-    out.className = bad.length ? 'result bad' : 'result ok';
-    out.textContent = [
-      `${results.length - bad.length} of ${results.length} restored.`,
-      ...bad.map((r) => `${paramLabel(r.name)}: ${r.error || `controller still reports ${fmtParam(r.name, r.value)}`}`),
-    ].join('\n');
+    const bad = results.filter((x) => x.error || !x.confirmed);
+    snapOpen.result = {
+      ok: !bad.length,
+      text: [`${results.length - bad.length} of ${results.length} restored.`,
+        ...bad.map((x) => `${paramLabel(x.name)}: ${x.error || `controller still reports ${fmtParam(x.name, x.value)}`}`)].join('\n'),
+    };
   } catch (e) {
-    out.className = 'result bad';
-    out.textContent = `Restore failed: ${e.message}`;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = 'Restore selected';
+    snapOpen.result = { ok: false, text: `Restore failed: ${e.message}` };
   }
-  const msg = out.textContent;
+  snapOpen.busy = false;
+  snapOpen.confirming = false;
   renderSnapDiff();
-  out.textContent = msg;
 }
 
-// ---------- range control ----------
+$('snapCompare').addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-snap-act]');
+  if (!b || !snapOpen) return;
+  const a = b.dataset.snapAct;
+  if (a === 'close') { $('snapCompare').hidden = true; delete $('snapCompare').dataset.open; snapOpen = null; return; }
+  if (a === 'review') { snapOpen.confirming = true; snapOpen.result = null; renderSnapDiff(); }
+  if (a === 'cancel') { snapOpen.confirming = false; renderSnapDiff(); }
+  if (a === 'restore') restoreSnapshot();
+});
+$('snapCompare').addEventListener('change', () => { if (snapOpen && snapOpen.confirming) renderSnapDiff(); });
+
+// ---------- preferences ----------
 
 function readRange() {
   try {
@@ -1536,17 +1780,59 @@ function readPref(key, fallback) {
   }
 }
 
+function readJsonPref(key, fallback) {
+  try {
+    const v = JSON.parse(localStorage.getItem(key));
+    return Array.isArray(v) ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 function writePref(key, value) {
   try { localStorage.setItem(key, value); } catch { /* storage unavailable */ }
 }
 
-function setRange(h) {
-  rangeHours = h;
-  writePref(RANGE_KEY, String(h));
-  for (const b of document.querySelectorAll('[data-range]')) b.setAttribute('aria-pressed', String(Number(b.dataset.range) === h));
-  hideTooltip();
-  renderChart();
+// ---------- tabs ----------
+
+const TABS = ['now', 'trend', 'cycles', 'device'];
+
+function setTab(t, { scroll = true } = {}) {
+  if (!TABS.includes(t)) t = 'now';
+  if (wide.matches && t === 'now') t = 'trend';
+  document.body.dataset.tab = t;
+  for (const b of document.querySelectorAll('.tab')) {
+    const on = b.dataset.tab === t;
+    b.setAttribute('aria-selected', String(on));
+    b.tabIndex = on ? 0 : -1;
+  }
+  if (location.hash.slice(1) !== t) {
+    try { window.history.replaceState(null, '', `#${t}`); } catch { /* file:// or sandboxed */ }
+  }
+  if (t === 'trend') renderChart();
+  if (scroll && !wide.matches) window.scrollTo({ top: 0 });
 }
+
+document.querySelector('.tabbar').addEventListener('click', (ev) => {
+  const b = ev.target.closest('.tab');
+  if (b) setTab(b.dataset.tab);
+});
+document.querySelector('.tabbar').addEventListener('keydown', (ev) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(ev.key)) return;
+  const tabs = [...document.querySelectorAll('.tab')].filter((b) => b.offsetParent);
+  const i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  ev.preventDefault();
+  let k = i;
+  if (ev.key === 'ArrowRight') k = (i + 1) % tabs.length;
+  else if (ev.key === 'ArrowLeft') k = (i + tabs.length - 1) % tabs.length;
+  else if (ev.key === 'Home') k = 0;
+  else k = tabs.length - 1;
+  tabs[k].focus();
+  setTab(tabs[k].dataset.tab, { scroll: false });
+});
+wide.addEventListener('change', () => setTab(document.body.dataset.tab, { scroll: false }));
+window.addEventListener('hashchange', () => setTab(location.hash.slice(1), { scroll: false }));
 
 // ---------- live connection ----------
 
@@ -1579,76 +1865,100 @@ function connect() {
 
   es.addEventListener('sample', (ev) => {
     const sample = JSON.parse(ev.data);
-    if (history.length && sample.t <= history[history.length - 1].t) return;
-    history.push(sample);
-    const cutoff = Date.now() - 24 * 3600000;
-    while (history.length && history[0].t < cutoff) history.shift();
+    if (hist.length && sample.t <= hist[hist.length - 1].t) return;
+    hist.push(sample);
+    const cutoff = Date.now() - DAY_MS;
+    while (hist.length && hist[0].t < cutoff) hist.shift();
+    if (!state) return;
+    renderNow();
+    renderCycles();
     renderChart();
+    refreshSheet();
   });
 
   es.onerror = () => {
     $('status').dataset.state = 'offline';
-    $('statusText').textContent = 'Dashboard server not reachable';
+    $('statusText').textContent = 'No server';
+    $('offlineBanner').hidden = false;
+    $('offlineBanner').textContent = 'The dashboard server isn\'t answering. Retrying every few seconds.';
   };
+  es.onopen = () => { if (state) renderStatus(); };
 }
 
+// ---------- wiring ----------
+
 async function init() {
-  for (const b of document.querySelectorAll('[data-range]')) b.addEventListener('click', () => setRange(Number(b.dataset.range)));
-  $('alarmsMore').addEventListener('click', () => { showAllAlarms = !showAllAlarms; renderAlarms(); });
-  $('settingsFilter').addEventListener('input', () => state && renderSettings());
-  $('liveFilter').addEventListener('input', renderLiveTable);
-  $('liveDetails').addEventListener('toggle', renderLiveTable);
-  document.querySelector('.table-view').addEventListener('toggle', () => renderChart());
-
   document.addEventListener('click', (ev) => {
-    const target = ev.target.closest('[data-edit]');
-    if (target) openEditor(target.dataset.edit);
+    if (!ev.target.isConnected || ev.target.closest('#sheet')) return;
+    const node = ev.target.closest('[data-sheet]');
+    if (node) { openNode(node.dataset.sheet); return; }
+    const ed = ev.target.closest('[data-edit]');
+    if (ed) { openEdit(ed.dataset.edit, null); return; }
+    const r = ev.target.closest('[data-range]');
+    if (r) {
+      rangeHours = Number(r.dataset.range);
+      writePref(RANGE_KEY, String(rangeHours));
+      hoverIndex = null;
+      renderChart();
+      return;
+    }
+    const chip = ev.target.closest('[data-series]');
+    if (chip) {
+      const k = chip.dataset.series;
+      if (hidden.has(k)) hidden.delete(k); else hidden.add(k);
+      writePref(HIDDEN_PREF, JSON.stringify([...hidden]));
+      renderChart();
+      return;
+    }
+    const snap = ev.target.closest('[data-snap]');
+    if (snap) compareSnapshot(snap.dataset.snap);
   });
-  $('editForm').addEventListener('submit', reviewEdit);
-  $('editBack').addEventListener('click', () => showEditView('input'));
-  $('editConfirm').addEventListener('click', applyEdit);
-  for (const b of document.querySelectorAll('#editDialog [data-close]')) b.addEventListener('click', () => $('editDialog').close());
-  for (const b of document.querySelectorAll('.step-btn')) b.addEventListener('click', () => stepEditor(Number(b.dataset.step)));
-  $('editValue').addEventListener('input', () => { $('editError').textContent = ''; });
 
-  $('snapForm').addEventListener('submit', saveSnapshot);
-  $('snapList').addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-snap]');
-    if (b) compareSnapshot(b.dataset.snap);
-  });
-  $('snapRestore').addEventListener('click', restoreSnapshot);
-  $('snapClose').addEventListener('click', () => { $('snapCompare').hidden = true; snapOpen = null; });
-  loadSnapshots();
-
-  $('limitSeg').addEventListener('click', (ev) => {
-    const b = ev.target.closest('[data-limit]');
-    if (!b) return;
-    limitKey = b.dataset.limit;
+  $('limitSel').addEventListener('change', (ev) => {
+    limitKey = ev.target.value;
     writePref(LIMITS_PREF, limitKey);
+    if (limitKey !== 'off' && hidden.has(limitKey)) { hidden.delete(limitKey); writePref(HIDDEN_PREF, JSON.stringify([...hidden])); }
     renderChart();
   });
+  $('alarmsMore').addEventListener('click', () => { showAllAlarms = !showAllAlarms; renderAlarms(); });
+  $('cycMore').addEventListener('click', () => { showAllCycles = !showAllCycles; renderCycles(); });
+  $('settingsFilter').addEventListener('input', () => state && renderSettings());
+  $('settingsGroup').addEventListener('toggle', () => state && renderSettings());
+  $('liveFilter').addEventListener('input', renderLiveTable);
+  $('liveDetails').addEventListener('toggle', renderLiveTable);
+  $('tableView').addEventListener('toggle', renderChart);
+  $('snapForm').addEventListener('submit', saveSnapshot);
 
-  const chart = $('charts');
-  chart.addEventListener('keydown', (ev) => {
-    if (!charts || !['ArrowLeft', 'ArrowRight'].includes(ev.key)) return;
+  const chartBox = $('charts');
+  chartBox.addEventListener('keydown', (ev) => {
+    if (!charts || !['ArrowLeft', 'ArrowRight', 'Escape'].includes(ev.key)) return;
     ev.preventDefault();
+    if (ev.key === 'Escape') { showAt(null); return; }
     const n = charts.frame.samples.length;
     const cur = hoverIndex == null ? n - 1 : hoverIndex + (ev.key === 'ArrowLeft' ? -1 : 1);
     showAt(Math.max(0, Math.min(n - 1, cur)));
   });
-  chart.addEventListener('blur', hideTooltip);
-  new ResizeObserver(() => renderChart()).observe(chart);
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => renderChart());
+  chartBox.addEventListener('blur', () => showAt(null));
+  let lastW = 0;
+  new ResizeObserver(() => {
+    const w = chartBox.clientWidth;
+    if (w && w !== lastW) { lastW = w; renderChart(); }
+  }).observe(chartBox);
 
-  setRange(rangeHours);
+  const themeChanged = () => { rampCache = null; analysisCache.key = null; $('flow').dataset.sig = ''; render(); };
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeChanged);
+  new MutationObserver(themeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+
+  setTab(location.hash.slice(1) || 'now', { scroll: false });
+  loadSnapshots();
   try {
-    history = await (await fetch('/api/history')).json();
+    hist = await (await fetch('/api/history')).json();
   } catch { /* history is a nice-to-have; live data still flows */ }
-  renderChart();
   connect();
 
-  // Keep "x s ago" labels fresh between pushes
-  setInterval(() => { if (state) { renderStatus(); } }, 1000);
+  // Keep "x s ago" labels and running durations fresh between pushes
+  setInterval(() => { if (state) renderStatus(); }, 1000);
+  setInterval(() => { if (state) { renderVerdict(); renderCycles(); } }, 30000);
 }
 
 init();

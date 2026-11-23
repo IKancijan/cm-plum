@@ -2,207 +2,181 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e6ecea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1618" media="(prefers-color-scheme: dark)">
   <title>Heat Pump Dashboard</title>
+  <link rel="preload" href="/fonts/barlow-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/barlow-semi-condensed-latin-600-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
 </head>
-<body>
-  <div class="wrap">
-    <header class="top">
-      <div>
+<body data-tab="now">
+  <div class="app">
+    <header class="bar">
+      <div class="bar-id">
         <h1 id="title">Heat pump</h1>
-        <p class="sub" id="subtitle">Connecting…</p>
+        <p id="subtitle">Connecting…</p>
       </div>
-      <div class="status" id="status" data-state="connecting">
-        <span class="dot" aria-hidden="true"></span>
-        <span id="statusText">Connecting</span>
-      </div>
+      <span class="live" id="status" data-state="connecting"><i aria-hidden="true"></i><span id="statusText">Connecting</span></span>
     </header>
 
-    <div class="banner" id="alarmBanner" role="alert" hidden></div>
-    <div class="banner warn" id="offlineBanner" role="status" hidden></div>
-
-    <section class="tiles" aria-label="Current readings">
-      <article class="tile">
-        <h2>Outdoor</h2>
-        <div class="big" data-k="outdoor">—</div>
-        <p class="meta" id="outdoorRange"></p>
-      </article>
-
-      <article class="tile">
-        <h2>Hot water</h2>
-        <div class="big" data-k="dhw">—</div>
-        <div class="bar" aria-hidden="true"><span id="dhwBar"></span></div>
-        <p class="meta" id="dhwMeta"></p>
-      </article>
-
-      <article class="tile">
-        <h2>Buffer tank</h2>
-        <div class="big" data-k="buffer">—</div>
-        <div class="bar" aria-hidden="true"><span id="bufferBar"></span></div>
-        <p class="meta" id="bufferMeta"></p>
-      </article>
-
-      <article class="tile">
-        <h2>Heat pump</h2>
-        <div class="big state" data-k="hp">—</div>
-        <p class="meta" id="hpMeta"></p>
-      </article>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Heating circuits</h2>
-      </div>
-      <div class="circuits" id="circuits"></div>
-      <p class="meta" id="circuitsIdle"></p>
-    </section>
-
-    <section class="card stops" aria-labelledby="stopsTitle">
-      <div class="card-head">
-        <h2 id="stopsTitle">Compressor cycles</h2>
-        <span class="stops-now" id="stopsNow"></span>
-      </div>
-      <p class="meta stops-sub">What started and stopped the compressor, worked out from the readings just before each start and stop. The controller itself doesn't report the reason.</p>
-      <ul id="stopsList"></ul>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Heat pump details</h2>
-        <span class="meta">Inferred from behaviour; the controller doesn't name these values</span>
-      </div>
-      <div class="stats" id="hpDetails"></div>
-    </section>
-
-    <section class="card">
-      <div class="card-head">
-        <h2>Temperature trend</h2>
-        <div class="controls">
-          <span class="meta">Limits</span>
-          <div class="seg" id="limitSeg" role="group" aria-label="Show limits for"></div>
-          <div class="seg" role="group" aria-label="Time range">
-            <button type="button" data-range="1">1 h</button>
-            <button type="button" data-range="6">6 h</button>
-            <button type="button" data-range="24">24 h</button>
-          </div>
-        </div>
-      </div>
-      <div class="legend" id="legend"></div>
-      <div class="charts" id="charts" tabindex="0" aria-label="Temperature and compressor charts. Use left and right arrow keys to inspect readings.">
-        <div class="chart" id="chart">
-          <svg id="chartSvg" aria-hidden="true"></svg>
-          <p class="empty" id="chartEmpty" hidden>Collecting data. The chart fills in as readings arrive.</p>
-        </div>
-        <h3 class="chart-title" id="freqTitle">Compressor frequency (Hz) · ○ start · ● stop · ▬ PUMP_i on (likely)</h3>
-        <div class="chart freq" id="freqChart">
-          <svg id="freqSvg" aria-hidden="true"></svg>
-        </div>
-        <div class="tooltip" id="tooltip" hidden></div>
-      </div>
-      <p class="meta limit-summary" id="limitSummary"></p>
-      <details class="table-view">
-        <summary>Show as table</summary>
-        <div class="scroll"><table id="historyTable"></table></div>
-      </details>
-    </section>
-
-    <div class="cols">
-      <section class="card">
-        <div class="card-head">
-          <h2>Alarm history</h2>
-          <span class="meta" id="alarmCount"></span>
-        </div>
-        <ul class="alarms" id="alarms"></ul>
-        <button type="button" class="link" id="alarmsMore" hidden></button>
-      </section>
-
-      <section class="card">
-        <div class="card-head"><h2>Device</h2></div>
-        <dl class="info" id="info"></dl>
-      </section>
+    <div class="banners">
+      <div class="banner crit" id="alarmBanner" role="alert" hidden></div>
+      <div class="banner warn" id="offlineBanner" role="status" hidden></div>
     </div>
 
-    <section class="card">
-      <details class="settings">
-        <summary><h2>All controller settings</h2> <span class="meta" id="settingsCount"></span></summary>
-        <input type="search" id="settingsFilter" placeholder="Filter settings, e.g. Circuit2 or HDW" aria-label="Filter settings">
-        <div class="scroll"><table id="settingsTable"></table></div>
-      </details>
-    </section>
-
-    <section class="card">
-      <details class="settings" id="liveDetails">
-        <summary><h2>All live device values</h2> <span class="meta" id="liveCount"></span></summary>
-        <p class="meta live-hint">Most recently changed first. When something changes on the panel, the value that moved rises to the top.</p>
-        <input type="search" id="liveFilter" placeholder="Filter by number, name or value" aria-label="Filter live values">
-        <div class="scroll"><table id="liveTable"></table></div>
-      </details>
-    </section>
-
-    <section class="card" aria-labelledby="snapTitle">
-      <div class="card-head">
-        <h2 id="snapTitle">Saved parameters</h2>
-      </div>
-      <p class="meta">Save every controller setting and live value to data/snapshots, then compare a snapshot with the controller now and restore what changed.</p>
-      <form class="controls snap-save" id="snapForm">
-        <input type="text" id="snapNote" maxlength="200" placeholder="Note, e.g. before winter tuning" aria-label="Snapshot note">
-        <button type="submit" class="btn primary" id="snapSave">Save snapshot</button>
-      </form>
-      <p class="meta" id="snapMsg" role="status"></p>
-      <div class="scroll"><table id="snapList"></table></div>
-      <div id="snapCompare" hidden>
-        <h3 id="snapCompareTitle"></h3>
-        <div class="scroll"><table id="snapDiff"></table></div>
-        <div class="controls snap-actions">
-          <button type="button" class="btn primary" id="snapRestore">Restore selected</button>
-          <button type="button" class="btn" id="snapClose">Close</button>
+    <!-- Now: the heating loop -->
+    <section class="panel" id="p-now" aria-labelledby="verdict">
+      <p class="verdict" id="verdict">Waiting for the first reading…</p>
+      <div class="loop-wrap">
+        <ul class="flow" id="flow" aria-label="Heating system, from outdoor air to the heating circuits"></ul>
+        <div class="loop-foot">
+          <span class="ramp"><span>0°</span><b aria-hidden="true"></b><span>55 °C</span></span>
+          <span class="key-heat"><b aria-hidden="true"></b>Heat flowing now</span>
         </div>
-        <p class="result" id="snapResult" role="status"></p>
+      </div>
+      <p class="off-note" id="circuitsIdle"></p>
+
+      <div class="block">
+        <div class="block-head">
+          <h2>Inside the heat pump</h2>
+          <span class="note">Worked out from behaviour; the controller doesn't name these</span>
+        </div>
+        <div class="stats" id="hpDetails"></div>
       </div>
     </section>
 
-    <footer class="foot">Values update automatically when the controller reports a change. Every setting change is written to data/changes.log.</footer>
+    <div class="right">
+      <nav class="tabbar" role="tablist" aria-label="Sections">
+        <button type="button" class="tab" role="tab" id="tab-now" data-tab="now" aria-controls="p-now" aria-selected="true">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4v6a7 7 0 0 0 14 0V4"/><path d="M12 17v3"/><circle cx="12" cy="10" r="2"/></svg>Now
+        </button>
+        <button type="button" class="tab" role="tab" id="tab-trend" data-tab="trend" aria-controls="p-trend" aria-selected="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l5-6 4 3 6-8 3 3"/><path d="M3 21h18"/></svg>Trend
+        </button>
+        <button type="button" class="tab" role="tab" id="tab-cycles" data-tab="cycles" aria-controls="p-cycles" aria-selected="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.4-5.7"/><path d="M20 4v4h-4"/></svg>Cycles
+        </button>
+        <button type="button" class="tab" role="tab" id="tab-device" data-tab="device" aria-controls="p-device" aria-selected="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>Device
+        </button>
+      </nav>
+
+      <!-- Trend -->
+      <section class="panel" id="p-trend" aria-labelledby="trendTitle">
+        <h2 class="panel-title" id="trendTitle">Temperature trend</h2>
+        <div class="trend-tools">
+          <div class="seg" role="group" aria-label="Time range">
+            <button type="button" data-range="1" aria-pressed="false">1 h</button>
+            <button type="button" data-range="6" aria-pressed="false">6 h</button>
+            <button type="button" data-range="24" aria-pressed="false">24 h</button>
+          </div>
+          <label class="label-inline" for="limitSel">Limits for
+            <select class="select" id="limitSel"></select>
+          </label>
+        </div>
+        <div class="chips" id="chips" role="group" aria-label="Lines shown"></div>
+        <div class="chart-card">
+          <div class="charts" id="charts" tabindex="0" aria-label="Temperature and compressor charts. Drag across, or use the left and right arrow keys, to read values.">
+            <div class="chart" id="chart">
+              <svg id="chartSvg" aria-hidden="true"></svg>
+              <p class="empty" id="chartEmpty" hidden>Collecting data. The chart fills in as readings arrive.</p>
+            </div>
+            <p class="chart-sub" id="freqTitle">Compressor speed (Hz). Open circle is a start, filled is a stop, blue bands are defrosts, the bar on top is PUMP_i on (likely).</p>
+            <div class="chart" id="freqChart"><svg id="freqSvg" aria-hidden="true"></svg></div>
+          </div>
+        </div>
+        <div class="readout" id="readout" aria-live="polite"></div>
+        <p class="lim-summary" id="limitSummary"></p>
+        <details class="table-view" id="tableView">
+          <summary>Show as table</summary>
+          <div class="scroll"><table id="historyTable"></table></div>
+        </details>
+      </section>
+
+      <!-- Cycles -->
+      <section class="panel" id="p-cycles" aria-labelledby="cycTitle">
+        <h2 class="panel-title" id="cycTitle">Compressor cycles</h2>
+        <p class="panel-lede">Why the compressor started and stopped, worked out from the readings just before each change. The controller doesn't report the reason itself.</p>
+        <div class="ribbon-card">
+          <p class="stops-now" id="stopsNow"></p>
+          <div class="ribbon" id="ribbon" role="img" aria-label="Compressor runs over the last 24 hours"></div>
+          <div class="ribbon-axis" id="ribbonAxis"></div>
+          <div class="ribbon-key">
+            <span><i class="k-dhw"></i>Heating hot water (likely)</span>
+            <span><i class="k-buf"></i>Heating buffer (likely)</span>
+            <span><i class="k-run"></i>Running</span>
+            <span><i class="k-frost"></i>Defrost</span>
+          </div>
+          <div class="totals" id="totals"></div>
+        </div>
+        <ol class="cycles" id="cycleList"></ol>
+        <button type="button" class="more" id="cycMore" hidden></button>
+      </section>
+
+      <!-- Device -->
+      <section class="panel" id="p-device" aria-labelledby="devTitle">
+        <h2 class="panel-title" id="devTitle">Device</h2>
+        <p class="panel-lede">Alarms, saved settings and everything the controller reports.</p>
+
+        <details class="group" open>
+          <summary><h2>Alarm history</h2><span class="count" id="alarmCount"></span></summary>
+          <div class="group-body">
+            <ul class="rows" id="alarms"></ul>
+            <button type="button" class="more" id="alarmsMore" hidden></button>
+          </div>
+        </details>
+
+        <details class="group" id="snapGroup">
+          <summary><h2>Saved parameters</h2><span class="count" id="snapCount"></span></summary>
+          <div class="group-body">
+            <p class="muted">Save every controller setting and live value to data/snapshots. Later, compare a snapshot with the controller and restore what changed.</p>
+            <form class="snap-form" id="snapForm">
+              <input class="search" type="text" id="snapNote" maxlength="200" placeholder="Note, e.g. before winter tuning" aria-label="Snapshot note">
+              <button class="btn primary" type="submit" id="snapSave">Save snapshot</button>
+            </form>
+            <p class="status-msg" id="snapMsg" role="status"></p>
+            <ul class="rows" id="snapList"></ul>
+            <div class="snap-compare" id="snapCompare" hidden></div>
+          </div>
+        </details>
+
+        <details class="group" id="settingsGroup">
+          <summary><h2>All controller settings</h2><span class="count" id="settingsCount"></span></summary>
+          <div class="group-body">
+            <input type="search" class="search" id="settingsFilter" placeholder="Filter, e.g. Circuit2 or HDW" aria-label="Filter settings">
+            <ul class="rows" id="settingsList"></ul>
+          </div>
+        </details>
+
+        <details class="group" id="liveDetails">
+          <summary><h2>All live values</h2><span class="count" id="liveCount"></span></summary>
+          <div class="group-body">
+            <p class="muted">Most recently changed first, so whatever just moved on the panel is at the top.</p>
+            <input type="search" class="search" id="liveFilter" placeholder="Filter by number, name or value" aria-label="Filter live values">
+            <ul class="rows" id="liveList"></ul>
+          </div>
+        </details>
+
+        <details class="group">
+          <summary><h2>About this controller</h2></summary>
+          <div class="group-body"><dl class="info" id="info"></dl></div>
+        </details>
+
+        <p class="foot">Values update by themselves when the controller reports a change. Every setting change is written to data/changes.log.</p>
+      </section>
+    </div>
   </div>
 
-  <dialog id="editDialog" aria-labelledby="editTitle">
-    <form id="editForm" novalidate>
-      <h2 id="editTitle"></h2>
-      <p class="meta" id="editSub"></p>
-
-      <div id="editInputView">
-        <div class="stepper" id="editNumber">
-          <button type="button" class="step-btn" data-step="-1" aria-label="Decrease">−</button>
-          <input type="number" id="editValue" inputmode="decimal" aria-describedby="editHint">
-          <button type="button" class="step-btn" data-step="1" aria-label="Increase">+</button>
-          <span class="unit" id="editUnit"></span>
-        </div>
-        <select id="editSelect" aria-label="Value"></select>
-        <p class="meta" id="editHint"></p>
-        <p class="error" id="editError" role="alert"></p>
-        <div class="actions">
-          <button type="button" class="btn" data-close>Cancel</button>
-          <button type="submit" class="btn primary" id="editReview">Review change</button>
-        </div>
-      </div>
-
-      <div id="editConfirmView" hidden>
-        <p class="confirm-text" id="editConfirmText"></p>
-        <p class="meta">This is sent to the heat pump controller and takes effect immediately.</p>
-        <div class="actions">
-          <button type="button" class="btn" id="editBack">Back</button>
-          <button type="button" class="btn primary" id="editConfirm">Apply change</button>
-        </div>
-      </div>
-
-      <div id="editResultView" hidden>
-        <p class="result" id="editResult" role="status"></p>
-        <div class="actions">
-          <button type="button" class="btn primary" data-close id="editDone">Close</button>
-        </div>
-      </div>
-    </form>
+  <dialog class="sheet" id="sheet" aria-labelledby="sheetTitle">
+    <div class="sheet-grip" aria-hidden="true"></div>
+    <div class="sheet-head">
+      <h2 id="sheetTitle"></h2>
+      <button type="button" class="icon-btn" id="sheetClose" aria-label="Close"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div class="sheet-body" id="sheetBody"></div>
   </dialog>
+
   <script src="/app.js"></script>
 </body>
 </html>

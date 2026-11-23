@@ -454,6 +454,13 @@ const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
+// Bundled web fonts, so the dashboard needs no outside requests. Font files never change
+// under the same name, so browsers may keep them.
+try {
+  for (const f of fs.readdirSync(path.join(PUBLIC_DIR, 'fonts'))) {
+    if (f.endsWith('.woff2')) STATIC[`/fonts/${f}`] = [`fonts/${f}`, 'font/woff2', 'public, max-age=31536000, immutable'];
+  }
+} catch { /* no fonts folder: the page falls back to system fonts */ }
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -484,7 +491,7 @@ const server = http.createServer((req, res) => {
   if (file) {
     fs.readFile(path.join(PUBLIC_DIR, file[0]), (err, buf) => {
       if (err) { res.writeHead(500); return res.end('read error'); }
-      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-cache' });
+      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': file[2] || 'no-cache' });
       res.end(buf);
     });
     return;
