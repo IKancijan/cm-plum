@@ -723,10 +723,14 @@ const LIMITS = {
   },
 };
 
+// The heat pump restarts below its target by the hot water hysteresis while the valve feeds the
+// hot water tank, and by its own heating hysteresis otherwise.
+const hpHystKey = (g) => (g(`i${VALVE_LIVE}`) === 0 ? 'HDWTSetPointDownHist' : HP_HYST);
+
 if (HP_TARGET) {
   LIMITS.MODwateroutlettemp = {
     upper: (g) => g(HP_TARGET),
-    lower: (g) => diff(g(HP_TARGET), HP_HYST ? g(HP_HYST) : null),
+    lower: (g) => diff(g(HP_TARGET), g(hpHystKey(g))),
     lowerName: 'Restart below', upperName: 'HP target', lowerPoint: 'restart point', upperPoint: 'target',
     belowText: 'dropped below restart point', reachedText: 'reached target', fellText: 'dropped to restart point',
   };
@@ -1106,9 +1110,10 @@ function showAt(i) {
   if (HP_TARGET && limitKey !== 'MODwateroutlettemp') {
     const g = sampleGetter(p);
     const tgt = g(HP_TARGET);
-    const hys = HP_HYST ? g(HP_HYST) : null;
+    const key = hpHystKey(g);
+    const hys = g(key);
     extra.push(['HP target', tgt != null ? `${+tgt.toFixed(1)}°` : '—']);
-    if (HP_HYST) extra.push(['Heating hysteresis', hys != null ? `${+hys.toFixed(1)}°` : '—']);
+    extra.push([key === HP_HYST ? 'Heating hysteresis' : 'Hot water hysteresis', hys != null ? `${+hys.toFixed(1)}°` : '—']);
   }
   const pump = p.v[`i${PUMP_I_FLAG}`];
   if (pump != null) extra.push(['PUMP_i water pump', pump === 1 ? 'On' : 'Off']);
