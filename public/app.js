@@ -1716,7 +1716,10 @@ sheet.addEventListener('input', (ev) => {
   if (ev.target.id === 'editValue') { $('editError').textContent = ''; sheetCtx.error = ''; }
   if (ev.target.name === 'opt') sheetCtx.value = Number(ev.target.value);
 });
-sheet.addEventListener('close', () => { sheetCtx = null; });
+sheet.addEventListener('close', () => {
+  sheetCtx = null;
+  if (reloadPending) window.location.reload();
+});
 $('sheetClose').addEventListener('click', () => sheet.close());
 
 // ---------- parameter snapshots ----------
@@ -1934,8 +1937,23 @@ function pulse() {
   box.classList.add('pulse');
 }
 
+// Reload when the server reports newer page files (after a git pull or restart). Waits while
+// the bottom sheet is open, so a setting being changed isn't lost.
+let uiVersion = null;
+let reloadPending = false;
+function reloadWhenIdle() {
+  if (sheet.open || (snapOpen && snapOpen.busy)) { reloadPending = true; return; }
+  window.location.reload();
+}
+
 function connect() {
   const es = new EventSource('/events');
+
+  es.addEventListener('version', (ev) => {
+    const { v } = JSON.parse(ev.data);
+    if (uiVersion && v !== uiVersion) reloadWhenIdle();
+    else uiVersion = v;
+  });
 
   es.addEventListener('state', (ev) => {
     state = JSON.parse(ev.data);
