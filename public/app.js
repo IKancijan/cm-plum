@@ -1045,12 +1045,18 @@ function showAt(i) {
       if (val != null) extra.push([`${name} (${limitSeries.label.toLowerCase()})`, `${+val.toFixed(1)}°`, 'dash']);
     }
   }
+  // HP target: the setpoint of the tank the run at this moment was heating (inferred, see heatTarget).
+  const run = f > 0 ? analysis().cycles.find((c) => c.start <= p.t && (c.stop == null || c.stop >= p.t)) : null;
+  const tank = run && run.target;
+  const g = sampleGetter(p);
+  const tgt = tank ? g(tank === 'dhw' ? 'HDWTSetPoint' : 'BuforsetPoint') : null;
+  const hys = tank ? g(tank === 'dhw' ? 'HDWTSetPointDownHist' : 'BuforSetTempDownHist') : null;
+  extra.push([tank ? `HP target (${tank === 'dhw' ? 'hot water' : 'buffer'})` : 'HP target', tgt != null ? `${+tgt.toFixed(1)}°` : '—']);
+  extra.push(['HP hysteresis', hys != null ? `${+hys.toFixed(1)}°` : '—']);
   const pump = p.v[`i${PUMP_I_FLAG}`];
   if (pump != null) extra.push(['PUMP_i water pump', pump === 1 ? 'On' : 'Off']);
-  if (p.v.i145 != null) extra.push(['High / low pressure', `${p.v.i145} / ${p.v.i146} bar`]);
   if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
   if (p.v.i142 != null) extra.push(['Compressor load', `${p.v.i142} A`]);
-  if (typeof p.v.MODONOFF === 'number') extra.push(['MODONOFF', String(p.v.MODONOFF)]);
 
   $('readout').innerHTML = `<div class="readout-head"><b>${i == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
     <ul>${rows.join('')}</ul>
