@@ -510,10 +510,9 @@ function renderLoop() {
 // and #191 behaved the same through runs and idle but are not PUMP_i; their meaning is unknown.
 const PUMP_I_FLAG = 212;
 
-// The heat pump's own target ("Preset temperature" on the panel) is an unnamed live value: one of
-// #22, #33 or #43, which all read 33 when the panel showed 33 °C. Set the confirmed id here; until
-// then the HP outlet limit band and the HP target row stay hidden. The server records all three.
-const HP_TARGET_LIVE = null;
+// The heat pump's own target ("Preset temperature" on the panel) is unnamed live value #22.
+// #33 and #43 read the same so far; #22 was chosen.
+const HP_TARGET_LIVE = 22;
 const HP_TARGET = HP_TARGET_LIVE ? `i${HP_TARGET_LIVE}` : null; // key in history samples
 const HP_HYST = 'MODdT1SH'; // "6. Heating hysteresis" in installer menu 1.2
 

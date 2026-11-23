@@ -51,8 +51,8 @@ const HISTORY_SETTINGS = [
 // Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
 // Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
 // #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
-// #22, #33 and #43 are the candidates for the heat pump's Preset temperature (all read 33 alongside it).
-const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 43];
+// #22 is the heat pump's Preset temperature, the top of the HP outlet limit band.
+const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22];
 
 // Secrets and noise that never leave the server.
 const SYS_FIELDS = [
