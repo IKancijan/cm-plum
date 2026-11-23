@@ -548,7 +548,7 @@ function fmtLive(id, v) {
 function hpDetailRows() {
   const pump = liveValue(PUMP_I_FLAG);
   return [
-    ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}, confirmed`],
+    ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}`],
     ['High pressure', fmtLive(145, liveValue(145)), '#145'],
     ['Low pressure', fmtLive(146, liveValue(146)), '#146'],
     ['Evaporating', fmtLive(164, liveValue(164)), '#164'],
