@@ -290,8 +290,8 @@ function valueAt(i, key) {
   return null;
 }
 
-// Live value #35 follows the 3-way valve: 1 while heating the buffer, 0 while heating hot water
-// (seen once, together with #13 going on -> off). Recorded in history as i35.
+// Live value #35 is the 3-way valve: 1 on the buffer, 0 on hot water (confirmed against the panel
+// both ways; #13 flips with it, on/off). Recorded in history as i35.
 const VALVE_LIVE = 35;
 const valveTank = (v) => (v === 0 ? 'dhw' : v === 1 ? 'buf' : null);
 
@@ -547,7 +547,9 @@ const LIVE_LABELS = {
   11: 'Hot water temperature',
   12: 'Hot water target',
   21: 'Buffer temperature',
+  13: 'On while the valve is on the buffer',
   22: 'Buffer target (likely)',
+  35: 'Valve: 1 buffer, 0 hot water',
   33: 'Heat pump preset temperature',
   34: 'Outdoor temperature',
   51: 'Hydraulic separator temperature',

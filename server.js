@@ -54,7 +54,7 @@ const HISTORY_SETTINGS = [
 // #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
 // #33 is the heat pump's Preset temperature, the top of the HP outlet limit band (it followed hot
 // water target + boost during a hot water run). #22 is likely the buffer's target.
-// #13 and #35 flipped when the valve moved to hot water; one of them is the valve status.
+// #35 is the 3-way valve (1 buffer, 0 hot water); #13 flips with it.
 const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 13, 35];
 
 // Secrets and noise that never leave the server.
