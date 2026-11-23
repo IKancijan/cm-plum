@@ -51,8 +51,10 @@ const HISTORY_SETTINGS = [
 // Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
 // Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
 // #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
-// #22 is the heat pump's Preset temperature, the top of the HP outlet limit band.
-const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22];
+// #22 is the current top of the HP outlet limit band. #33 followed hot water target + boost (54)
+// during a hot water run while #22 stayed 33, so #33 is likely the real Preset temperature.
+// #13 and #35 flipped when the valve moved to hot water; one of them is the valve status.
+const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 13, 35];
 
 // Secrets and noise that never leave the server.
 const SYS_FIELDS = [
