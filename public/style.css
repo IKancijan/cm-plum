@@ -15,88 +15,46 @@
 @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap; src: url("/fonts/barlow-semi-condensed-latin-600-normal.woff2") format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Barlow Semi Condensed"; font-weight: 600; font-display: swap; src: url("/fonts/barlow-semi-condensed-latin-ext-600-normal.woff2") format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 
-/* ---------- tokens ---------- */
+/* ---------- tokens (dark only) ---------- */
 :root {
-  color-scheme: light;
-  --ground: #e6ecea;      /* zinc wash */
-  --panel: #f6f8f7;
-  --ink: #17272b;         /* slate */
-  --ink-2: #4a5d61;
-  --ink-3: #66787b;
-  --rule: #cfd8d6;
-  --pipe: #b4c2c0;
-  --accent: #0d6c76;      /* valve teal: everything you can press */
-  --accent-ink: #ffffff;
-  --good: #1d8a4b;
-  --warn: #b57b00;
-  --crit: #c03a3a;
-  --shade: rgba(23, 39, 43, 0.06);
-  --flash: rgba(13, 108, 118, 0.16);
-
-  /* Thermal ramp: colour follows water temperature, 0 to 55 °C */
-  --t0: #2e6db2;
-  --t1: #2f97a2;
-  --t2: #d39b2c;
-  --t3: #dd7330;
-  --t4: #c53f2c;
-
-  /* Chart series, bound to the thing measured, never to its position */
-  --s-outdoor: #2e6db2;
-  --s-dhw: #c9452f;
-  --s-buffer: #a87a06;
-  --s-buffertop: #d4602a;
-  --s-hp: #0d7f86;
-  --s-c1: #3f8a2a;
-  --s-c2: #b0467c;
-  --s-c3: #6553c4;
-  --s-freq: #4a5d61;
-
-  --f-display: "Barlow Semi Condensed", "Barlow", "Arial Narrow", system-ui, sans-serif;
-  --f-body: "Barlow", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-
-  --tabbar-h: 64px;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --ground: #0e1618;
-    --panel: #162124;
-    --ink: #e3ebe9;
-    --ink-2: #a8b8b6;
-    --ink-3: #85968f;
-    --rule: #26363a;
-    --pipe: #34474b;
-    --accent: #4cb6bf;
-    --accent-ink: #082226;
-    --good: #38b36a;
-    --warn: #e0a420;
-    --crit: #e5615c;
-    --shade: rgba(255, 255, 255, 0.06);
-    --flash: rgba(76, 182, 191, 0.22);
-    --t0: #5b93d6; --t1: #4cb6be; --t2: #e5b656; --t3: #ee8f4e; --t4: #e5604b;
-    --s-outdoor: #5b93d6; --s-dhw: #ec7457; --s-buffer: #d9ad3c; --s-buffertop: #f0905a; --s-hp: #4cb6bf;
-    --s-c1: #6cbf55; --s-c2: #dd78ab; --s-c3: #9d8fee; --s-freq: #a8b8b6;
-  }
-}
-:root[data-theme="dark"] {
   color-scheme: dark;
-  --ground: #0e1618;
+  --ground: #0e1618;      /* night slate */
   --panel: #162124;
   --ink: #e3ebe9;
   --ink-2: #a8b8b6;
   --ink-3: #85968f;
   --rule: #26363a;
   --pipe: #34474b;
-  --accent: #4cb6bf;
+  --accent: #4cb6bf;      /* valve teal: everything you can press */
   --accent-ink: #082226;
   --good: #38b36a;
   --warn: #e0a420;
   --crit: #e5615c;
   --shade: rgba(255, 255, 255, 0.06);
   --flash: rgba(76, 182, 191, 0.22);
-  --t0: #5b93d6; --t1: #4cb6be; --t2: #e5b656; --t3: #ee8f4e; --t4: #e5604b;
-  --s-outdoor: #5b93d6; --s-dhw: #ec7457; --s-buffer: #d9ad3c; --s-buffertop: #f0905a; --s-hp: #4cb6bf;
-  --s-c1: #6cbf55; --s-c2: #dd78ab; --s-c3: #9d8fee; --s-freq: #a8b8b6;
+
+  /* Thermal ramp: colour follows water temperature, 0 to 55 °C */
+  --t0: #5b93d6;
+  --t1: #4cb6be;
+  --t2: #e5b656;
+  --t3: #ee8f4e;
+  --t4: #e5604b;
+
+  /* Chart series, bound to the thing measured, never to its position */
+  --s-outdoor: #5b93d6;
+  --s-dhw: #ec7457;
+  --s-buffer: #d9ad3c;
+  --s-buffertop: #f0905a;
+  --s-hp: #4cb6bf;
+  --s-c1: #6cbf55;
+  --s-c2: #dd78ab;
+  --s-c3: #9d8fee;
+  --s-freq: #a8b8b6;
+
+  --f-display: "Barlow Semi Condensed", "Barlow", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "Barlow", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+
+  --tabbar-h: 64px;
 }
 
 /* ---------- base ---------- */
@@ -286,7 +244,7 @@ body[data-tab="device"] #p-device { display: block; }
   appearance: none; -webkit-appearance: none;
   font-size: 0.9rem; color: var(--ink);
   padding: 7px 30px 7px 11px; min-height: 36px; border-radius: 10px; border: 1px solid var(--rule);
-  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2366787b' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 11px center;
+  background: var(--panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2385968f' stroke-width='1.6'/%3E%3C/svg%3E") no-repeat right 11px center;
 }
 .label-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 0.9rem; color: var(--ink-2); }
 .chart-card { background: var(--panel); border: 1px solid var(--rule); border-radius: 18px; padding: 12px 10px 8px; }

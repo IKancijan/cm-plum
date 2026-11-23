@@ -475,9 +475,13 @@ function renderLoop() {
   const chip = frosting ? '<span class="chip frost">Defrosting</span>'
     : running ? `<span class="chip run">Running ${freq} Hz</span>`
       : freq === 0 ? '<span class="chip">Idle</span>' : '';
+  const hpTarget = HP_TARGET_LIVE ? reading(liveValue(HP_TARGET_LIVE)) : null;
   const hp = {
     id: 'hp', name: 'Heat pump', temp: outT, color: tColor(outT), chip, kids: hpKids, hotDown: running && !frosting,
-    sub: inT != null || outT != null ? `Water in ${inT != null ? inT.toFixed(1) : '—'}, out ${fmtTemp(outT)}` : '',
+    sub: [
+      inT != null || outT != null ? `Water in ${inT != null ? inT.toFixed(1) : '—'}, out ${fmtTemp(outT)}` : null,
+      hpTarget != null ? `target ${fmtTemp(hpTarget)}` : null,
+    ].filter(Boolean).join(', ').replace(/^t/, 'T'),
   };
   const out = {
     id: 'outdoor', name: 'Outdoor air', temp: outdoor, color: tColor(outdoor),
@@ -2005,10 +2009,6 @@ async function init() {
     const w = chartBox.clientWidth;
     if (w && w !== lastW) { lastW = w; renderChart(); }
   }).observe(chartBox);
-
-  const themeChanged = () => { rampCache = null; analysisCache.key = null; $('flow').dataset.sig = ''; render(); };
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeChanged);
-  new MutationObserver(themeChanged).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
   setTab(location.hash.slice(1) || 'now', { scroll: false });
   loadSnapshots();
