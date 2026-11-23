@@ -272,8 +272,9 @@ function analysis() {
   const enriched = cycles.map((c, k) => {
     const starts = c.beforeHistory ? null : startCauses(hist, c.startI, k > 0 && cycles[k - 1].stopI != null ? cycles[k - 1].stopI : 0);
     const stops = c.stop != null ? stopCauses(hist, c.stopI, c.startI) : null;
-    const target = heatTarget(c.startI, c.stopI != null ? c.stopI : hist.length - 1, starts);
-    return { ...c, starts, stops, target };
+    // For a finished run, look at the last sample before the stop: the valve moves back as it stops.
+    const [target, targetBy] = heatTarget(c.startI, c.stopI != null ? c.stopI - 1 : hist.length - 1, starts, c.stop == null);
+    return { ...c, starts, stops, target, targetBy };
   });
   const value = { cycles: enriched, defrosts };
   analysisCache = { key, value };
@@ -289,10 +290,29 @@ function valueAt(i, key) {
   return null;
 }
 
-// The controller doesn't say where a run's heat goes. A 3-way valve sends it either to the hot
-// water tank or the buffer, so whichever tank warms while the other cools is the likely target.
-// Looks at the last 10 minutes of the run, since the valve can switch part-way.
-function heatTarget(fromI, toI, starts) {
+// Live value #35 follows the 3-way valve: 1 while heating the buffer, 0 while heating hot water
+// (seen once, together with #13 going on -> off). Recorded in history as i35.
+const VALVE_LIVE = 35;
+const valveTank = (v) => (v === 0 ? 'dhw' : v === 1 ? 'buf' : null);
+
+function valveAt(i) {
+  for (let j = i; j >= 0 && hist[i].t - hist[j].t < GAP_MS; j--) {
+    const tank = valveTank(hist[j].v[`i${VALVE_LIVE}`]);
+    if (tank) return tank;
+  }
+  return null;
+}
+
+// Where a run's heat goes, as [tank, how we know]. The valve value is used when it's known;
+// older history falls back to whichever tank warmed fastest in the run's last 10 minutes
+// (the valve can switch part-way), then to what started the run.
+function heatTarget(fromI, toI, starts, ongoing) {
+  const valve = (ongoing && valveTank(liveValue(VALVE_LIVE))) || valveAt(toI);
+  if (valve) return [valve, 'valve'];
+  return [guessTarget(fromI, toI, starts), 'guess'];
+}
+
+function guessTarget(fromI, toI, starts) {
   let a = fromI;
   while (a < toI && hist[toI].t - hist[a].t > 10 * 60000) a++;
   const rise = (key) => {
@@ -362,7 +382,9 @@ function renderVerdict() {
         : `Started at ${fmtTime(c.start)} without crossing a monitored limit, likely heating-curve demand, a schedule, a room thermostat or a pause timer ending.`);
     }
     if (target) {
-      bits.push(`${target === 'dhw' ? 'Hot water' : 'The buffer'} is warming fastest, so that's likely where the heat is going.`);
+      bits.push(c.targetBy === 'valve'
+        ? `The valve is set to ${target === 'dhw' ? 'hot water' : 'the buffer'}.`
+        : `${target === 'dhw' ? 'Hot water' : 'The buffer'} is warming fastest, so that's likely where the heat is going.`);
       const stopAt = setting(target === 'dhw' ? 'HDWTSetPoint' : 'BuforsetPoint');
       if (stopAt != null) bits.push(`It usually stops at ${stopAt}${C}.`);
     }
@@ -1347,7 +1369,7 @@ function defrostDetail(d) {
   return parts.join(', ');
 }
 
-const TARGET_INFO = { dhw: ['Likely hot water', '--s-dhw'], buf: ['Likely buffer', '--s-buffer'] };
+const TARGET_INFO = { dhw: ['Hot water', '--s-dhw'], buf: ['Buffer', '--s-buffer'] };
 
 function renderCycles() {
   if (!state) return;
@@ -1398,7 +1420,8 @@ function renderCycles() {
     : `<dd class="unknown">${esc(unknown)}${hint ? ` <span>(${esc(hint)})</span>` : ''}</dd>`);
   const items = shownList.map((c) => {
     const running = c.stop == null && run.running;
-    const [tagText, tagVar] = TARGET_INFO[c.target] || [null, null];
+    const [tagName, tagVar] = TARGET_INFO[c.target] || [null, null];
+    const tagText = tagName && (c.targetBy === 'valve' ? tagName : `Likely ${lowerFirst(tagName)}`);
     const end = c.stop != null ? c.stop : running ? now : null;
     const head = `${c.beforeHistory ? 'Before 24 h ago' : fmtTime(c.start)} to ${c.stop != null ? fmtTime(c.stop) : running ? 'now' : 'unknown'}`;
     const dur = end != null ? `${running ? 'running' : 'ran'} ${c.beforeHistory ? 'over ' : ''}${fmtDuration(end - c.start)}` : '';
