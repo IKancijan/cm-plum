@@ -545,22 +545,35 @@ function fmtLive(id, v) {
   return `${+v.toFixed(2)}${unit ? ` ${unit}` : ''}`;
 }
 
+// Compressor speed with how long it has been running or resting.
+function compressorClock() {
+  const v = (state && state.values) || {};
+  const f = typeof v[FREQ_KEY] === 'number' ? v[FREQ_KEY] : liveValue(141);
+  if (typeof f !== 'number') return ['—', '#141'];
+  const run = currentRun();
+  let note = 'off';
+  if (f > 0 && run.defrost) note = `defrosting for ${fmtDuration(Date.now() - run.defrost.start)}`;
+  else if (f > 0) note = run.open ? `running for ${run.open.beforeHistory ? 'over ' : ''}${fmtDuration(Date.now() - run.open.start)}` : 'running';
+  else if (run.lastStopped && !run.open) note = `off for ${fmtDuration(Date.now() - run.lastStopped.stop)}`;
+  return [`${f}\u00a0Hz`, note];
+}
+
 function hpDetailRows() {
   const pump = liveValue(PUMP_I_FLAG);
   return [
+    ['Compressor clock', ...compressorClock()],
     ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}`],
     ['High pressure', fmtLive(145, liveValue(145)), '#145'],
     ['Low pressure', fmtLive(146, liveValue(146)), '#146'],
     ['Evaporating', fmtLive(164, liveValue(164)), '#164'],
     ['Compressor load', fmtLive(142, liveValue(142)), '#142, likely amps'],
     ['Fan speed', fmtLive(144, liveValue(144)), '#144, likely rpm'],
-    ['Hydraulic separator', fmtLive(51, liveValue(51)), '#51, matches diagram temp_sprzeglo'],
-    ['Circuit 2 flow target', fmtLive(62, liveValue(62)), '#62'],
   ];
 }
 
 function renderHpDetails() {
-  setHTML($('hpDetails'), hpDetailRows().map(([label, value, note]) => `<div class="stat"><span>${esc(label)}</span><b>${esc(value)}</b><small>${esc(note)}</small></div>`).join(''));
+  const rows = hpDetailRows();
+  setHTML($('hpDetails'), rows.map(([label, value, note], i) => `<div class="stat${i === 0 && rows.length % 2 ? ' wide' : ''}"><span>${esc(label)}</span><b>${esc(value)}</b><small>${esc(note)}</small></div>`).join(''));
 }
 
 // ---------- alarms, device info, settings, live values ----------
@@ -754,6 +767,7 @@ function renderChart() {
   $('freqTitle').hidden = !(samples.length >= 2 && hasFreq);
   $('freqChart').hidden = !(samples.length >= 2 && hasFreq);
   charts = null;
+  renderSampleSize(samples);
   if (samples.length < 2) { $('readout').innerHTML = ''; $('limitSummary').textContent = ''; return; }
 
   const W = $('charts').clientWidth;
@@ -784,6 +798,7 @@ function renderChart() {
   }
 
   renderLimitSummary(samples, limitSeries, limitDef, events);
+  renderSampleSize(samples);
   showAt(hoverIndex != null ? Math.min(hoverIndex, samples.length - 1) : null);
 }
 
@@ -1040,6 +1055,11 @@ function showAt(i) {
   $('readout').innerHTML = `<div class="readout-head"><b>${i == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
     <ul>${rows.join('')}</ul>
     ${extra.length ? `<ul class="extra">${extra.map(([l, v, k]) => `<li><i class="${k || ''}"></i><span>${esc(l)}</span><b>${esc(v)}</b></li>`).join('')}</ul>` : ''}`;
+}
+
+function renderSampleSize(samples) {
+  const n = (k) => k.toLocaleString();
+  $('sampleSize').textContent = `${n(samples.length)} samples in this view, ${n(hist.length)} recorded in the last 24\u00a0h.`;
 }
 
 function renderLimitSummary(samples, limitSeries, limitDef, events) {

@@ -234,6 +234,7 @@ button, input, select { font: inherit; color: inherit; }
 .stat span { display: block; font-size: 0.82rem; color: var(--ink-2); }
 .stat b { display: block; font-family: var(--f-display); font-size: 1.3rem; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.25; overflow-wrap: anywhere; }
 .stat small { display: block; font-size: 0.75rem; color: var(--ink-3); }
+.stat.wide { grid-column: 1 / -1; }
 
 /* ---------- tabs ---------- */
 .tabbar {
@@ -328,6 +329,8 @@ svg .hitbox { fill: transparent; cursor: crosshair; }
 .readout .extra li span { color: var(--ink-3); }
 .lim-summary { margin-top: 10px; font-size: 0.9rem; color: var(--ink-2); max-width: 70ch; }
 .lim-summary:empty { display: none; }
+.sample-size { margin-top: 6px; font-size: 0.82rem; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.sample-size:empty { display: none; }
 
 .table-view { margin-top: 14px; }
 .table-view summary { cursor: pointer; color: var(--accent); font-weight: 600; padding: 6px 0; }
