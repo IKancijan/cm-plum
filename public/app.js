@@ -514,9 +514,10 @@ function renderLoop() {
 // and #191 behaved the same through runs and idle but are not PUMP_i; their meaning is unknown.
 const PUMP_I_FLAG = 212;
 
-// The heat pump's own target ("Preset temperature" on the panel) is unnamed live value #22.
-// #33 and #43 read the same so far; #22 was chosen.
-const HP_TARGET_LIVE = 22;
+// The heat pump's own target ("Preset temperature" on the panel) is unnamed live value #33.
+// It matched the panel while heating the buffer and went to hot water target + boost (51 + 3)
+// during a hot water run, while #22 stayed at the buffer's value.
+const HP_TARGET_LIVE = 33;
 const HP_TARGET = HP_TARGET_LIVE ? `i${HP_TARGET_LIVE}` : null; // key in history samples
 const HP_HYST = 'MODdT1SH'; // "6. Heating hysteresis" in installer menu 1.2
 
@@ -524,6 +525,8 @@ const LIVE_LABELS = {
   11: 'Hot water temperature',
   12: 'Hot water target',
   21: 'Buffer temperature',
+  22: 'Buffer target (likely)',
+  33: 'Heat pump preset temperature',
   34: 'Outdoor temperature',
   51: 'Hydraulic separator temperature',
   61: 'Circuit 2 temperature',
