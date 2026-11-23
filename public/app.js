@@ -504,8 +504,8 @@ function renderLoop() {
 
 // Unnamed live values (editParams.informationParams). Meanings are inferred from how they
 // behave, except the ones that match a named reading.
-// PUMP_i is one of 64, 184, 185, 191, 212: all stayed on through a run and at idle. Point
-// this at whichever one follows the panel; each candidate is already in the history.
+// PUMP_i (the heat pump's water pump) is #212, confirmed against the panel. #64, #184, #185
+// and #191 behaved the same through runs and idle but are not PUMP_i; their meaning is unknown.
 const PUMP_I_FLAG = 212;
 
 const LIVE_LABELS = {
@@ -516,7 +516,7 @@ const LIVE_LABELS = {
   51: 'Hydraulic separator temperature',
   61: 'Circuit 2 temperature',
   62: 'Circuit 2 flow target',
-  64: 'PUMP_i candidate',
+  64: 'On/off flag, meaning unknown',
   141: 'Compressor frequency',
   142: 'Compressor load',
   143: 'Follows compressor speed, meaning unknown',
@@ -525,13 +525,13 @@ const LIVE_LABELS = {
   146: 'Low pressure',
   151: 'Follows #51',
   164: 'Evaporating temperature',
-  184: 'PUMP_i candidate',
-  185: 'PUMP_i candidate',
+  184: 'On/off flag, meaning unknown',
+  185: 'On/off flag, meaning unknown',
   186: 'On during pump test',
-  191: 'PUMP_i candidate',
+  191: 'On/off flag, meaning unknown',
   202: 'Water outlet',
   203: 'Water inlet',
-  212: 'PUMP_i (likely)',
+  212: 'PUMP_i water pump',
   213: 'Fan speed ÷ 10',
 };
 const LIVE_UNITS = { 141: 'Hz', 142: 'A', 144: 'rpm', 145: 'bar', 146: 'bar', 213: '' };
@@ -548,7 +548,7 @@ function fmtLive(id, v) {
 function hpDetailRows() {
   const pump = liveValue(PUMP_I_FLAG);
   return [
-    ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `likely #${PUMP_I_FLAG}`],
+    ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}, confirmed`],
     ['High pressure', fmtLive(145, liveValue(145)), '#145'],
     ['Low pressure', fmtLive(146, liveValue(146)), '#146'],
     ['Evaporating', fmtLive(164, liveValue(164)), '#164'],
@@ -1031,7 +1031,7 @@ function showAt(i) {
     }
   }
   const pump = p.v[`i${PUMP_I_FLAG}`];
-  if (pump != null) extra.push(['PUMP_i (likely)', pump === 1 ? 'On' : 'Off']);
+  if (pump != null) extra.push(['PUMP_i water pump', pump === 1 ? 'On' : 'Off']);
   if (p.v.i145 != null) extra.push(['High / low pressure', `${p.v.i145} / ${p.v.i146} bar`]);
   if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
   if (p.v.i142 != null) extra.push(['Compressor load', `${p.v.i142} A`]);
@@ -1083,7 +1083,7 @@ function renderHistoryTable(samples, series) {
       return `<td class="num">${val == null ? '—' : val.toFixed(1)}</td>`;
     }).join('')}<td class="num">${f == null ? '—' : f}</td><td class="num">${pump == null ? '—' : pump === 1 ? 'On' : 'Off'}</td></tr>`);
   }
-  const head = `<tr><th>Time</th>${series.map((s) => `<th class="num">${esc(s.label)} (°C)</th>`).join('')}<th class="num">Compressor (Hz)</th><th class="num">PUMP_i (likely)</th></tr>`;
+  const head = `<tr><th>Time</th>${series.map((s) => `<th class="num">${esc(s.label)} (°C)</th>`).join('')}<th class="num">Compressor (Hz)</th><th class="num">PUMP_i</th></tr>`;
   $('historyTable').innerHTML = `<thead>${head}</thead><tbody>${rows.join('')}</tbody>`;
 }
 

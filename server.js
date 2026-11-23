@@ -48,7 +48,8 @@ const HISTORY_SETTINGS = [
 ];
 
 // Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
-// Meanings are inferred from behaviour; the on/off flags are the candidates for PUMP_i.
+// Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
+// #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
 const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212];
 
 // Secrets and noise that never leave the server.
