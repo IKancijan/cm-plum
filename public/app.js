@@ -88,6 +88,8 @@ const LABELS = {
   SummerOn: 'Summer mode on above',
   SummerOff: 'Summer mode off below',
   MODT4hmax: 'Heating allowed up to (outdoor)',
+  MODdT1SH: 'Heat pump heating hysteresis',
+  MODdT1SC: 'Heat pump cooling hysteresis',
   MODT4hmin: 'Heating allowed down to (outdoor)',
 };
 
@@ -160,7 +162,7 @@ function parseDeviceDate(s) {
 }
 
 // Sentence-case a label mid-sentence, leaving names such as "Circuit 2" alone.
-const lowerFirst = (s) => (/^(Circuit|Mixer|PUMP|MOD)/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
+const lowerFirst = (s) => (/^(Circuit|Mixer|PUMP|MOD|HP)/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
 
 // ---------- DOM helpers ----------
 
@@ -508,6 +510,13 @@ function renderLoop() {
 // and #191 behaved the same through runs and idle but are not PUMP_i; their meaning is unknown.
 const PUMP_I_FLAG = 212;
 
+// The heat pump's own target ("Preset temperature" on the panel) is an unnamed live value: one of
+// #22, #33 or #43, which all read 33 when the panel showed 33 °C. Set the confirmed id here; until
+// then the HP outlet limit band and the HP target row stay hidden. The server records all three.
+const HP_TARGET_LIVE = null;
+const HP_TARGET = HP_TARGET_LIVE ? `i${HP_TARGET_LIVE}` : null; // key in history samples
+const HP_HYST = 'MODdT1SH'; // "6. Heating hysteresis" in installer menu 1.2
+
 const LIVE_LABELS = {
   11: 'Hot water temperature',
   12: 'Hot water target',
@@ -685,6 +694,15 @@ const LIMITS = {
     belowText: 'dropped below min flow', reachedText: 'reached max flow', fellText: 'dropped to min flow',
   },
 };
+
+if (HP_TARGET) {
+  LIMITS.MODwateroutlettemp = {
+    upper: (g) => g(HP_TARGET),
+    lower: (g) => diff(g(HP_TARGET), HP_HYST ? g(HP_HYST) : null),
+    lowerName: 'Restart below', upperName: 'HP target', lowerPoint: 'restart point', upperPoint: 'target',
+    belowText: 'dropped below restart point', reachedText: 'reached target', fellText: 'dropped to restart point',
+  };
+}
 
 function sampleGetter(p) {
   return (name) => (typeof p.v[name] === 'number' ? p.v[name] : setting(name));
@@ -898,10 +916,21 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
   // Limit band: shaded between lower and upper, dashed edges, labelled at the left
   if (limitDef && limits.length) {
     const color = cssVar(seriesByKey(limitKey).color);
-    const both = limits.filter(([, l, u]) => l != null && u != null);
-    if (both.length > 1) {
-      const fwd = both.map(([t, , u]) => `${x(t).toFixed(1)},${y(u).toFixed(1)}`);
-      const back = both.slice().reverse().map(([t, l]) => `${x(t).toFixed(1)},${y(l).toFixed(1)}`);
+    // One shaded polygon per stretch where both limits exist, so the band breaks at gaps.
+    const segs = [];
+    let cur = [];
+    for (const r of limits) {
+      const ok = r[1] != null && r[2] != null;
+      const prev = cur[cur.length - 1];
+      if (!ok || (prev && r[0] - prev[0] > GAP_MS)) {
+        if (cur.length > 1) segs.push(cur);
+        cur = ok ? [r] : [];
+      } else cur.push(r);
+    }
+    if (cur.length > 1) segs.push(cur);
+    for (const seg of segs) {
+      const fwd = seg.map(([t, , u]) => `${x(t).toFixed(1)},${y(u).toFixed(1)}`);
+      const back = seg.slice().reverse().map(([t, l]) => `${x(t).toFixed(1)},${y(l).toFixed(1)}`);
       svg.append(svgEl('path', { class: 'band', d: `M${fwd.join('L')}L${back.join('L')}Z`, fill: color }));
     }
     const first = limits.find(([, l, u]) => l != null || u != null);
@@ -909,7 +938,7 @@ function drawTempChart(frame, series, limitDef, events, showXTicks) {
       const pts = limits.map((r) => [r[0], r[idx]]);
       svg.append(svgEl('path', { class: 'lim', d: linePath(pts, x, y) }));
       if (first && first[idx] != null) {
-        const t = svgEl('text', { class: 'limtxt', x: m.left + 6, y: y(first[idx]) + dy });
+        const t = svgEl('text', { class: 'limtxt', x: x(first[0]) + 6, y: y(first[idx]) + dy });
         t.textContent = `${name} ${+first[idx].toFixed(1)}°`;
         svg.append(t);
       }
@@ -1042,17 +1071,17 @@ function showAt(i) {
   if (limitDef) {
     const g = sampleGetter(p);
     for (const [name, val] of [[limitDef.upperName, limitDef.upper(g)], [limitDef.lowerName, limitDef.lower(g)]]) {
-      if (val != null) extra.push([`${name} (${limitSeries.label.toLowerCase()})`, `${+val.toFixed(1)}°`, 'dash']);
+      if (val != null) extra.push([`${name} (${lowerFirst(limitSeries.label)})`, `${+val.toFixed(1)}°`, 'dash']);
     }
   }
-  // HP target: the setpoint of the tank the run at this moment was heating (inferred, see heatTarget).
-  const run = f > 0 ? analysis().cycles.find((c) => c.start <= p.t && (c.stop == null || c.stop >= p.t)) : null;
-  const tank = run && run.target;
-  const g = sampleGetter(p);
-  const tgt = tank ? g(tank === 'dhw' ? 'HDWTSetPoint' : 'BuforsetPoint') : null;
-  const hys = tank ? g(tank === 'dhw' ? 'HDWTSetPointDownHist' : 'BuforSetTempDownHist') : null;
-  extra.push([tank ? `HP target (${tank === 'dhw' ? 'hot water' : 'buffer'})` : 'HP target', tgt != null ? `${+tgt.toFixed(1)}°` : '—']);
-  extra.push(['HP hysteresis', hys != null ? `${+hys.toFixed(1)}°` : '—']);
+  // HP target and heating hysteresis as the controller reports them (skipped when the HP band already shows them).
+  if (HP_TARGET && limitKey !== 'MODwateroutlettemp') {
+    const g = sampleGetter(p);
+    const tgt = g(HP_TARGET);
+    const hys = HP_HYST ? g(HP_HYST) : null;
+    extra.push(['HP target', tgt != null ? `${+tgt.toFixed(1)}°` : '—']);
+    if (HP_HYST) extra.push(['Heating hysteresis', hys != null ? `${+hys.toFixed(1)}°` : '—']);
+  }
   const pump = p.v[`i${PUMP_I_FLAG}`];
   if (pump != null) extra.push(['PUMP_i water pump', pump === 1 ? 'On' : 'Off']);
   if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
@@ -1435,6 +1464,13 @@ const readRow = (label, val, hint) => `<li><div class="set-row"><span class="lbl
 const sheetHero = (t, text) => `<div class="sheet-hero"><span class="n-temp">${t == null ? '—' : `${t.toFixed(1)}<sup>°C</sup>`}</span><p>${esc(text)}</p></div>`;
 const firstSetting = (...names) => names.find((nm) => setting(nm) != null);
 
+// HP target (a reading or a setting, whichever the controller uses) and heating hysteresis.
+function hpTargetRows() {
+  const now = HP_TARGET_LIVE ? reading(liveValue(HP_TARGET_LIVE)) : null;
+  const target = HP_TARGET_LIVE ? readRow('HP target', fmtTemp(now), 'Preset temperature on the panel') : '';
+  return target + setRow(HP_HYST, 'Heating hysteresis', 'Restarts this far below the HP target');
+}
+
 function nodeSheet(id) {
   const v = (state && state.values) || {};
   if (id === 'outdoor') {
@@ -1451,7 +1487,7 @@ function nodeSheet(id) {
     const rise = inT != null && outT != null ? ` The water warms by ${(outT - inT).toFixed(1)}${C} on the way through.` : '';
     const text = f > 0 ? `Running at ${f} Hz. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.${rise}` : f === 0 ? `Idle. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.` : '';
     return ['Heat pump', sheetHero(outT, text) + sparkline('MODwateroutlettemp')
-      + `<ul class="set-list">${hpDetailRows().map(([l, val, n]) => readRow(l, val, n)).join('')}</ul>
+      + `<ul class="set-list">${hpTargetRows()}${hpDetailRows().map(([l, val, n]) => readRow(l, val, n)).join('')}</ul>
       <p class="sheet-note">These values are worked out from how they behave. The controller doesn't name them.</p>`];
   }
   if (id === 'dhw') {

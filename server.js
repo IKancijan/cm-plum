@@ -45,12 +45,14 @@ const HISTORY_SETTINGS = [
   'HDWTSetPoint', 'HDWTSetPointDownHist', 'BuforsetPoint', 'BuforSetTempDownHist',
   'Circuit2MinSetTempFloor', 'Circuit2MaxSetTempFloor',
   'Circuit3MinSetTemp', 'Circuit3MaxSetTemp',
+  'MODdT1SH', // heat pump heating hysteresis, the lower edge of the HP outlet band
 ];
 
 // Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
 // Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
 // #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
-const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212];
+// #22, #33 and #43 are the candidates for the heat pump's Preset temperature (all read 33 alongside it).
+const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 43];
 
 // Secrets and noise that never leave the server.
 const SYS_FIELDS = [
