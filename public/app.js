@@ -742,10 +742,159 @@ function sampleGetter(p) {
   return (name) => (typeof p.v[name] === 'number' ? p.v[name] : setting(name));
 }
 
-function visibleSamples() {
-  const from = Date.now() - rangeHours * 3600000;
-  return hist.filter((s) => s.t >= from);
+// The charts' time window: a span ending now (live), or ending at a fixed time picked on the
+// timeline scrubber. Kept inside the last 24 h.
+const MIN_SPAN = 10 * 60000;
+let viewSpan = rangeHours * 3600000;
+let viewEnd = null; // null = follows now
+
+function viewWindow() {
+  const now = Date.now();
+  let end = viewEnd == null ? now : Math.min(viewEnd, now);
+  end = Math.max(end, now - DAY_MS + viewSpan);
+  return [end - viewSpan, end];
 }
+
+function visibleSamples() {
+  const [from, to] = viewWindow();
+  return hist.filter((s) => s.t >= from && s.t <= to);
+}
+
+// "last 6 h" while live, "14:20 to 16:05" when pinned
+function windowText() {
+  const [from, to] = viewWindow();
+  return viewEnd == null ? `last ${fmtDuration(viewSpan)}` : `${fmtTime(from)} to ${fmtTime(to)}`;
+}
+
+// ---------- timeline scrubber ----------
+
+let scrubCache = '';
+function renderScrub(m) {
+  const box = $('scrubBox');
+  box.hidden = hist.length < 2;
+  if (box.hidden) return;
+  const now = Date.now();
+  const lo = now - DAY_MS;
+  const [from, to] = viewWindow();
+  const pct = (t) => ((t - lo) / DAY_MS) * 100;
+  // Line the strip up with the charts' plot area
+  $('scrub').style.margin = `4px ${m.right}px 0 ${m.left}px`;
+  $('scrubAxis').style.margin = `4px ${m.right}px 0 ${m.left}px`;
+  const l = pct(from);
+  const r = pct(to);
+  $('scrubWin').style.left = `${l}%`;
+  $('scrubWin').style.width = `${Math.max(0, r - l)}%`;
+  $('scrubShadeL').style.cssText = `left:0;width:${l}%`;
+  $('scrubShadeR').style.cssText = `left:${r}%;right:0`;
+  $('scrubLabel').textContent = viewEnd == null
+    ? `Last ${fmtDuration(to - from)}`
+    : `${fmtTime(from)} to ${fmtTime(to)}, ${fmtDuration(to - from)}`;
+  $('scrubNow').hidden = viewEnd == null;
+  for (const [id, t] of [['scrubL', from], ['scrubR', to]]) {
+    const h = $(id);
+    h.setAttribute('aria-valuemin', '0');
+    h.setAttribute('aria-valuemax', '1440');
+    h.setAttribute('aria-valuenow', String(Math.round((t - lo) / 60000)));
+    h.setAttribute('aria-valuetext', fmtTime(t));
+  }
+
+  // Overview of the whole day: compressor speed, hot water stretches tinted. Redrawn once a minute.
+  const sig = `${hist.length}|${Math.floor(now / 60000)}`;
+  if (sig === scrubCache) return;
+  scrubCache = sig;
+  const N = 300;
+  const peak = new Array(N).fill(null);
+  const dhw = new Array(N).fill(false);
+  for (const p of hist) {
+    const k = Math.floor(((p.t - lo) / DAY_MS) * N);
+    if (k < 0 || k >= N) continue;
+    const f = freqValue(p);
+    if (f != null) peak[k] = Math.max(peak[k] || 0, f);
+    if (f > 0 && p.v[`i${VALVE_LIVE}`] === 0) dhw[k] = true;
+  }
+  const w = 1000 / N;
+  let area = '';
+  let open = false;
+  for (let k = 0; k < N; k++) {
+    if (peak[k] == null) { if (open) { area += `L${(k * w).toFixed(1)},40Z`; open = false; } continue; }
+    const yy = (40 - Math.min(1, peak[k] / 70) * 36).toFixed(1);
+    area += open ? `L${(k * w).toFixed(1)},${yy}` : `M${(k * w).toFixed(1)},40L${(k * w).toFixed(1)},${yy}`;
+    area += `L${((k + 1) * w).toFixed(1)},${yy}`;
+    open = true;
+  }
+  if (open) area += `L1000,40Z`;
+  const tint = dhw.map((on, k) => (on ? `<rect class="s-dhw" x="${(k * w).toFixed(1)}" y="36" width="${(w + 0.5).toFixed(1)}" height="4"/>` : '')).join('');
+  $('scrubSvg').innerHTML = `<path class="s-area" d="${area}"/>${tint}`;
+  setHTML($('scrubAxis'), [0, 6, 12, 18].map((h) => `<span>${fmtTime(lo + h * 3600000)}</span>`).join('') + '<span>now</span>');
+}
+
+let chartFrame = 0;
+function scheduleChart() {
+  if (!chartFrame) chartFrame = requestAnimationFrame(() => { chartFrame = 0; renderChart(); });
+}
+
+// Move the window. keepSpan pans (the window keeps its length and stops at the ends);
+// otherwise the edges are clipped to the last 24 h. Ending within a few minutes of now goes live.
+function setWindow(from, to, keepSpan = false) {
+  const now = Date.now();
+  const lo = now - DAY_MS;
+  let span = Math.min(DAY_MS, Math.max(MIN_SPAN, to - from));
+  if (keepSpan) {
+    from = Math.max(lo, from);
+    to = Math.min(now, from + span);
+    from = to - span;
+  } else {
+    from = Math.max(lo, from);
+    to = Math.min(now, to);
+    span = Math.max(MIN_SPAN, to - from);
+  }
+  viewSpan = span;
+  viewEnd = now - to < DAY_MS * 0.006 ? null : to;
+  hoverIndex = null;
+  scheduleChart();
+}
+
+const scrubEl = $('scrub');
+let scrubDrag = null;
+scrubEl.addEventListener('pointerdown', (ev) => {
+  if (ev.button > 0) return;
+  const rect = scrubEl.getBoundingClientRect();
+  let mode = ev.target.id === 'scrubL' ? 'left' : ev.target.id === 'scrubR' ? 'right' : ev.target.closest('#scrubWin') ? 'pan' : 'jump';
+  if (mode === 'jump') {
+    // Tap outside the window: centre it there, then keep dragging to pan
+    const t = Date.now() - DAY_MS + ((ev.clientX - rect.left) / rect.width) * DAY_MS;
+    setWindow(t - viewSpan / 2, t + viewSpan / 2, true);
+    mode = 'pan';
+  }
+  const [from, to] = viewWindow();
+  scrubDrag = { mode, x: ev.clientX, from, to, w: rect.width };
+  scrubEl.setPointerCapture(ev.pointerId);
+  $('scrubWin').classList.add('dragging');
+  ev.preventDefault();
+});
+scrubEl.addEventListener('pointermove', (ev) => {
+  const d = scrubDrag;
+  if (!d) return;
+  const dt = ((ev.clientX - d.x) / d.w) * DAY_MS;
+  if (d.mode === 'left') setWindow(Math.min(d.from + dt, d.to - MIN_SPAN), d.to);
+  else if (d.mode === 'right') setWindow(d.from, Math.max(d.to + dt, d.from + MIN_SPAN));
+  else setWindow(d.from + dt, d.to + dt, true);
+});
+const endScrub = () => { scrubDrag = null; $('scrubWin').classList.remove('dragging'); };
+scrubEl.addEventListener('pointerup', endScrub);
+scrubEl.addEventListener('pointercancel', endScrub);
+for (const [id, edge] of [['scrubL', 'left'], ['scrubR', 'right']]) {
+  $(id).addEventListener('keydown', (ev) => {
+    const dir = ev.key === 'ArrowLeft' ? -1 : ev.key === 'ArrowRight' ? 1 : 0;
+    if (!dir) return;
+    ev.preventDefault();
+    const step = (ev.shiftKey ? 30 : 5) * 60000 * dir;
+    const [from, to] = viewWindow();
+    if (edge === 'left') setWindow(Math.min(from + step, to - MIN_SPAN), to);
+    else setWindow(from, Math.max(to + step, from + MIN_SPAN));
+  });
+}
+$('scrubNow').addEventListener('click', () => { viewEnd = null; hoverIndex = null; renderChart(); });
 
 function activeSeries(samples) {
   return SERIES.filter((s) => samples.some((p) => seriesValue(s, p.v[s.key]) != null));
@@ -795,7 +944,7 @@ function renderTrendControls(all) {
   const sel = $('limitSel');
   const valid = options.some(([k]) => k === limitKey) ? limitKey : 'off';
   if (setHTML(sel, options.map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')) || sel.value !== valid) sel.value = valid;
-  for (const b of document.querySelectorAll('[data-range]')) b.setAttribute('aria-pressed', String(Number(b.dataset.range) === rangeHours));
+  for (const b of document.querySelectorAll('[data-range]')) b.setAttribute('aria-pressed', String(viewEnd == null && Number(b.dataset.range) * 3600000 === viewSpan));
 }
 
 function renderChart() {
@@ -820,14 +969,14 @@ function renderChart() {
   $('freqChart').hidden = !(samples.length >= 2 && hasFreq);
   charts = null;
   renderSampleSize(samples);
-  if (samples.length < 2) { $('readout').innerHTML = ''; $('limitSummary').textContent = ''; return; }
-
   const W = $('charts').clientWidth;
-  if (!W) return;
   const narrow = W < 520;
   const m = { left: 36, right: narrow ? 46 : 100 };
-  const tMax = Date.now();
-  const tMin = tMax - rangeHours * 3600000;
+  renderScrub(m);
+  if (samples.length < 2) { $('readout').innerHTML = ''; $('limitSummary').textContent = ''; return; }
+  if (!W) return;
+
+  const [tMin, tMax] = viewWindow();
   const iw = W - m.left - m.right;
   const defrosts = analysis().defrosts.filter((d) => d.end >= tMin);
   const frame = { W, m, iw, tMin, tMax, samples, defrosts, narrow, x: (t) => m.left + ((t - tMin) / (tMax - tMin)) * iw };
@@ -866,8 +1015,10 @@ function drawYGrid(svg, frame, y, lo, hi, step, fmt) {
 }
 
 function drawXTicks(svg, frame, yText) {
-  const { tMin, tMax, x } = frame;
-  const xStep = { 1: 15, 6: 60, 24: 240 }[rangeHours] * 60000;
+  const { tMin, tMax, x, iw } = frame;
+  // Smallest round step that leaves about 64 px between labels
+  const steps = [5, 10, 15, 30, 60, 120, 180, 240, 360];
+  const xStep = (steps.find((s) => (s * 60000 / (tMax - tMin)) * iw >= 64) || 360) * 60000;
   const tzOffset = new Date().getTimezoneOffset() * 60000;
   let lastX = -Infinity;
   for (let tick = Math.ceil((tMin - tzOffset) / xStep) * xStep + tzOffset; tick <= tMax; tick += xStep) {
@@ -1122,7 +1273,7 @@ function showAt(i) {
   if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
   if (p.v.i142 != null) extra.push(['Compressor load', `${p.v.i142} A`]);
 
-  $('readout').innerHTML = `<div class="readout-head"><b>${i == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
+  $('readout').innerHTML = `<div class="readout-head"><b>${i == null && viewEnd == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
     <ul>${rows.join('')}</ul>
     ${extra.length ? `<ul class="extra">${extra.map(([l, v, k]) => `<li><i class="${k || ''}"></i><span>${esc(l)}</span><b>${esc(v)}</b></li>`).join('')}</ul>` : ''}`;
 }
@@ -1153,10 +1304,11 @@ function renderLimitSummary(samples, limitSeries, limitDef, events) {
     return list.length ? `${text} ${times(list.length)} (last at ${fmtTime(list[list.length - 1].t)})` : null;
   };
   const parts = [describe('below', limitDef.belowText), describe('reached', limitDef.reachedText)].filter(Boolean);
-  const range = rangeHours === 1 ? 'last hour' : `last ${rangeHours} h`;
+  const live = viewEnd == null;
+  const range = live ? `In the ${windowText()}` : `From ${windowText()}`;
 
-  out.textContent = `${limitSeries.label}${now != null ? ` is ${fmtTemp(now)}${where ? `, ${where}` : ''}` : ''}. `
-    + (parts.length ? `In the ${range} it ${parts.join(' and ')}.` : `No limit crossings in the ${range}.`);
+  out.textContent = `${live ? '' : `At ${fmtTime(last.t)}, `}${live ? limitSeries.label : lowerFirst(limitSeries.label)}${now != null ? ` ${live ? 'is' : 'was'} ${fmtTemp(now)}${where ? `, ${where}` : ''}` : ''}. `
+    + (parts.length ? `${range} it ${parts.join(' and ')}.` : `No limit crossings ${lowerFirst(range)}.`);
 }
 
 function renderHistoryTable(samples, series) {
@@ -2014,6 +2166,8 @@ async function init() {
     if (r) {
       rangeHours = Number(r.dataset.range);
       writePref(RANGE_KEY, String(rangeHours));
+      viewSpan = rangeHours * 3600000;
+      viewEnd = null;
       hoverIndex = null;
       renderChart();
       return;

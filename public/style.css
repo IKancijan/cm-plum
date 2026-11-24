@@ -272,6 +272,38 @@ svg .m-stop { fill: var(--ink); stroke: var(--panel); stroke-width: 1.5; }
 svg .cross { stroke: var(--ink-3); stroke-width: 1; }
 svg .hitbox { fill: transparent; cursor: crosshair; }
 
+/* Timeline scrubber: the last 24 h, with a window you drag to zoom the charts */
+.scrub-box { margin-top: 10px; }
+.scrub-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 34px; }
+.scrub-label { font-size: 0.85rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.scrub {
+  position: relative; height: 44px; margin-top: 4px; border-radius: 8px; background: var(--shade);
+  touch-action: none; -webkit-user-select: none; user-select: none; cursor: pointer;
+}
+.scrub svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.scrub .s-area { fill: var(--s-freq); fill-opacity: 0.35; }
+.scrub .s-dhw { fill: var(--s-dhw); fill-opacity: 0.55; }
+.scrub-shade { position: absolute; top: 0; bottom: 0; background: color-mix(in srgb, var(--ground) 60%, transparent); pointer-events: none; }
+.scrub-shade:first-of-type { border-radius: 8px 0 0 8px; }
+#scrubShadeR { border-radius: 0 8px 8px 0; }
+.scrub-win {
+  position: absolute; top: 0; bottom: 0; border-block: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent); cursor: grab;
+}
+.scrub-win.dragging { cursor: grabbing; }
+.scrub-handle {
+  position: absolute; top: -2px; bottom: -2px; width: 14px; padding: 0; border: 0;
+  background: var(--accent); cursor: ew-resize;
+}
+.scrub-handle.left { left: -14px; border-radius: 6px 0 0 6px; }
+.scrub-handle.right { right: -14px; border-radius: 0 6px 6px 0; }
+/* Bigger touch targets, growing outward only so the two handles never overlap on a short window */
+.scrub-handle::before { content: ""; position: absolute; top: -6px; bottom: -6px; }
+.scrub-handle.left::before { left: -12px; right: 0; }
+.scrub-handle.right::before { left: 0; right: -12px; }
+.scrub-handle::after { content: ""; position: absolute; left: 5px; top: 50%; width: 4px; height: 14px; margin-top: -7px; border-inline: 1px solid var(--accent-ink); }
+.scrub-handle:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+
 .readout { margin-top: 12px; padding: 12px 14px; border-radius: 14px; background: var(--panel); border: 1px solid var(--rule); }
 .readout:empty { display: none; }
 .readout-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 6px; }

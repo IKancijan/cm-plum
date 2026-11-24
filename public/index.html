@@ -85,6 +85,22 @@
             <p class="chart-sub" id="freqTitle">Compressor speed (Hz). Open circle is a start, filled is a stop, blue bands are defrosts, the bar on top shows when the PUMP_i water pump is on.</p>
             <div class="chart" id="freqChart"><svg id="freqSvg" aria-hidden="true"></svg></div>
           </div>
+          <div class="scrub-box" id="scrubBox">
+            <div class="scrub-head">
+              <span class="scrub-label" id="scrubLabel"></span>
+              <button type="button" class="btn slim" id="scrubNow" hidden>Back to now</button>
+            </div>
+            <div class="scrub" id="scrub">
+              <svg id="scrubSvg" viewBox="0 0 1000 40" preserveAspectRatio="none" aria-hidden="true"></svg>
+              <div class="scrub-shade" id="scrubShadeL"></div>
+              <div class="scrub-shade" id="scrubShadeR"></div>
+              <div class="scrub-win" id="scrubWin">
+                <button type="button" class="scrub-handle left" id="scrubL" role="slider" aria-label="Window start"></button>
+                <button type="button" class="scrub-handle right" id="scrubR" role="slider" aria-label="Window end"></button>
+              </div>
+            </div>
+            <div class="ribbon-axis" id="scrubAxis"></div>
+          </div>
         </div>
         <div class="readout" id="readout" aria-live="polite"></div>
         <p class="lim-summary" id="limitSummary"></p>
