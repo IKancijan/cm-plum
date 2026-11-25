@@ -6,6 +6,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 const CONFIG = {
   host: process.env.ECONET_HOST || '192.168.1.180',
@@ -45,11 +46,16 @@ const HISTORY_SETTINGS = [
   'HDWTSetPoint', 'HDWTSetPointDownHist', 'BuforsetPoint', 'BuforSetTempDownHist',
   'Circuit2MinSetTempFloor', 'Circuit2MaxSetTempFloor',
   'Circuit3MinSetTemp', 'Circuit3MaxSetTemp',
+  'MODdT1SH', // heat pump heating hysteresis, the lower edge of the HP outlet band
 ];
 
 // Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
-// Meanings are inferred from behaviour; the on/off flags are the candidates for PUMP_i.
-const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212];
+// Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
+// #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
+// #33 is the heat pump's Preset temperature, the top of the HP outlet limit band (it followed hot
+// water target + boost during a hot water run). #22 is likely the buffer's target.
+// #35 is the 3-way valve (1 buffer, 0 hot water); #13 flips with it.
+const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 13, 35];
 
 // Secrets and noise that never leave the server.
 const SYS_FIELDS = [
@@ -454,6 +460,36 @@ const STATIC = {
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
+// Bundled web fonts, so the dashboard needs no outside requests. Font files never change
+// under the same name, so browsers may keep them.
+try {
+  for (const f of fs.readdirSync(path.join(PUBLIC_DIR, 'fonts'))) {
+    if (f.endsWith('.woff2')) STATIC[`/fonts/${f}`] = [`fonts/${f}`, 'font/woff2', 'public, max-age=31536000, immutable'];
+  }
+} catch { /* no fonts folder: the page falls back to system fonts */ }
+
+// Fingerprint of the page's files. Open pages get it on connect and whenever the files change
+// (e.g. after git pull), and reload themselves when it differs from what they loaded.
+function uiFingerprint() {
+  const h = crypto.createHash('sha1');
+  for (const f of ['index.html', 'app.js', 'style.css']) {
+    try { h.update(fs.readFileSync(path.join(PUBLIC_DIR, f))); } catch { /* missing file: still hashes the rest */ }
+  }
+  return h.digest('hex').slice(0, 12);
+}
+let uiVersion = uiFingerprint();
+let uiWatchTimer = null;
+try {
+  fs.watch(PUBLIC_DIR, () => {
+    clearTimeout(uiWatchTimer);
+    uiWatchTimer = setTimeout(() => {
+      const v = uiFingerprint();
+      if (v !== uiVersion) { uiVersion = v; broadcast('version', { v }); }
+    }, 1000); // git pull touches several files; wait until it settles
+  });
+} catch (e) {
+  console.warn(`not watching ${PUBLIC_DIR} for changes: ${e.message}`);
+}
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://localhost');
@@ -465,6 +501,7 @@ const server = http.createServer((req, res) => {
       Connection: 'keep-alive',
     });
     res.write('retry: 3000\n\n');
+    res.write(`event: version\ndata: ${JSON.stringify({ v: uiVersion })}\n\n`);
     res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
     clients.add(res);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
@@ -484,7 +521,7 @@ const server = http.createServer((req, res) => {
   if (file) {
     fs.readFile(path.join(PUBLIC_DIR, file[0]), (err, buf) => {
       if (err) { res.writeHead(500); return res.end('read error'); }
-      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': 'no-cache' });
+      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': file[2] || 'no-cache' });
       res.end(buf);
     });
     return;
