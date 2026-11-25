@@ -39,9 +39,11 @@ Rules it follows:
 - A start or stop reason is listed only when the recorded data crosses a controller limit, or an
   alarm is active. Otherwise the reason is left blank.
 - A defrost is a stretch where the compressor runs while the water leaves the heat pump at least
-  1 °C colder than it came in, for at least a minute. The outdoor temperature plays no part,
-  because the weather sensor doesn't see the air at the outdoor coil. If a controller value that
-  flags defrost is found and confirmed, it replaces this rule (`DEFROST_FLAG` in `lib/model.js`).
+  2 °C colder than it came in, for at least a minute. Both thresholds come from the recording in
+  `test/fixtures/logs`. The outdoor temperature plays no part, because the weather sensor doesn't
+  see the air at the outdoor coil. Live values #171 and #176 switched on and off with every one of
+  those defrosts and at no other time, and are now recorded. Once confirmed on the panel, one of
+  them can replace this rule (`DEFROST_FLAG` in `lib/model.js`).
 
 ## Recordings and test data
 
