@@ -347,8 +347,7 @@ let analysis = null;
 let analysisJson = '';
 
 function computeAnalysis() {
-  const valve = state.live && state.live[Model.LIVE.VALVE];
-  return Model.analyze(history, { settings: state.settings, alarms: state.alarms, valveNow: valve ? valve.v : null });
+  return Model.analyze(history, { settings: state.settings, alarms: state.alarms });
 }
 
 function updateAnalysis() {

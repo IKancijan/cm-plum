@@ -101,6 +101,27 @@ test('analyze: the heated tank comes only from the valve value', () => {
   assert.equal(M.analyze(run(1), {}).cycles[0].target, 'buf');
 });
 
+test('analyze: a run that switches the valve keeps each position with its times', () => {
+  const samples = timeline(60, (m) => ({
+    MODOperatingfrequency: m >= 5 && m < 50 ? 40 : 0,
+    i35: m < 30 ? 1 : 0,
+  }));
+  const [c] = M.analyze(samples, {}).cycles;
+  assert.deepEqual(c.valve.map((s) => s.tank), ['buf', 'dhw']);
+  assert.equal(c.valve[0].from, T0 + 5 * MIN);
+  assert.equal(c.valve[1].from, T0 + 30 * MIN);
+  assert.equal(c.valve[1].to, c.stop);
+  assert.equal(c.target, 'dhw', 'target is the position at the end');
+});
+
+test('analyze: one missing valve poll does not split the run', () => {
+  const samples = timeline(30, (m) => ({
+    MODOperatingfrequency: m >= 5 && m < 25 ? 40 : 0,
+    ...(m >= 10 && m < 10.1 ? {} : { i35: 1 }),
+  }));
+  assert.deepEqual(M.analyze(samples, {}).cycles[0].valve.map((s) => s.tank), ['buf']);
+});
+
 test('start cause: hot water crossing its reheat point is reported with the numbers', () => {
   const settings = { HDWTSetPoint: { value: 50 }, HDWTSetPointDownHist: { value: 5 } };
   const samples = timeline(30, (m) => ({

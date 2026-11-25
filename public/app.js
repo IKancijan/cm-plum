@@ -307,16 +307,20 @@ function renderVerdict() {
   } else if (v[FREQ_KEY] > 0) {
     const c = run.open;
     const dur = c ? `${c.beforeHistory ? 'over ' : ''}${fmtDuration(Date.now() - c.start)}` : null;
-    const target = c && c.target;
-    if (target === 'dhw') head = `Heating hot water${dur ? ` for ${dur}` : ''}.`;
-    else if (target === 'buf') head = `Heating the buffer tank${dur ? ` for ${dur}` : ''}.`;
+    // Where the heat goes now, and since when: the valve's current position within this run.
+    const seg = c && c.valve && c.valve.length ? c.valve[c.valve.length - 1] : null;
+    const target = seg && seg.tank;
+    const segDur = seg ? `${c.beforeHistory && seg.from === c.start ? 'over ' : ''}${fmtDuration(Date.now() - seg.from)}` : null;
+    if (target === 'dhw') head = `Heating hot water for ${segDur}.`;
+    else if (target === 'buf') head = `Heating the buffer tank for ${segDur}.`;
     else head = `Compressor running at ${v[FREQ_KEY]} Hz${dur ? ` for ${dur}` : ''}.`;
     const bits = [];
     if (c && !c.beforeHistory) {
       const first = c.starts && c.starts.length ? causeText(c.starts[0]) : null;
       bits.push(first ? `Started at ${fmtTime(c.start)} when ${lowerFirst(first[0])} (${first[1]}).` : `Started at ${fmtTime(c.start)}.`);
     }
-    if (target) bits.push(`The valve is set to ${target === 'dhw' ? 'hot water' : 'the buffer'}.`);
+    if (target && seg.from !== c.start) bits.push(`The compressor has run for ${dur}; the valve moved to ${target === 'dhw' ? 'hot water' : 'the buffer'} at ${fmtTime(seg.from)}.`);
+    else if (target) bits.push(`The valve is set to ${target === 'dhw' ? 'hot water' : 'the buffer'}.`);
     why = bits.join(' ');
   } else {
     head = run.lastStopped && !run.open ? `Resting since ${fmtTime(run.lastStopped.stop)}.` : 'Compressor off.';
@@ -1216,7 +1220,12 @@ function renderCycles() {
     const end = c.stop != null ? c.stop : run.running ? now : c.lastT;
     if (end < t0) continue;
     runMs += end - Math.max(c.start, t0);
-    ribbon += `<span class="r-${c.target || 'run'}" style="left:${pct(c.start)};width:${width(c.start, end)}"></span>`;
+    // One stretch per valve position, so a run that switched tanks shows both.
+    const segs = c.valve && c.valve.length ? c.valve : [{ from: c.start, to: end, tank: null }];
+    segs.forEach((sg, k) => {
+      const to = k === segs.length - 1 ? end : sg.to;
+      if (to >= t0) ribbon += `<span class="r-${sg.tank || 'run'}" style="left:${pct(sg.from)};width:${width(sg.from, to)}"></span>`;
+    });
   }
   for (const d of defrosts) if (d.end >= t0) ribbon += `<span class="r-frost" style="left:${pct(d.start)};width:${width(d.start, d.end)}"></span>`;
   setHTML($('ribbon'), ribbon);
@@ -1247,9 +1256,18 @@ function renderCycles() {
         <dl class="why">${frostRow(d)}<dt>Run</dt><dd class="unknown">No recorded run overlaps it <span>(data gap)</span></dd></dl></li>`;
     }
     const running = c.stop == null && run.running;
-    const [tagName, tagVar] = TARGET_INFO[c.target] || [null, null];
-    const tagText = tagName ? `Valve on ${lowerFirst(tagName)}` : 'Valve not recorded';
     const end = c.stop != null ? c.stop : running ? now : null;
+    const segs = c.valve || [];
+    const tanks = [...new Set(segs.map((sg) => sg.tank))];
+    const [tagName, tagVar] = tanks.length === 1 ? TARGET_INFO[tanks[0]] || [null, null] : [null, null];
+    const tagText = tanks.length > 1 ? 'Valve switched' : tagName ? `Valve on ${lowerFirst(tagName)}` : 'Valve not recorded';
+    // With more than one position, list each: where the heat went and for how long.
+    const valveRows = tanks.length > 1 ? segs.map((sg, k) => {
+      const last = k === segs.length - 1;
+      const to = last && end != null ? end : sg.to;
+      const name = sg.tank ? TARGET_INFO[sg.tank][0] : 'Not recorded';
+      return `<dt>${k ? '' : 'Valve'}</dt><dd>${esc(name)}, ${fmtTime(sg.from)} to ${last && running ? 'now' : fmtTime(to)}, ${fmtDuration(to - sg.from)}</dd>`;
+    }).join('') : '';
     const head = `${c.beforeHistory ? `Before ${fmtTime(c.start)}` : fmtTime(c.start)} to ${c.stop != null ? fmtTime(c.stop) : running ? 'now' : 'unknown'}`;
     const dur = end != null ? `${running ? 'running' : 'ran'} ${c.beforeHistory ? 'over ' : ''}${fmtDuration(end - c.start)}` : '';
     const frosts = c.defrosts.map((n) => frostRow(defrosts[n])).join('');
@@ -1261,6 +1279,7 @@ function renderCycles() {
       <div class="cyc-head"><b>${head}</b>${dur ? `<span class="dur">${dur}</span>` : ''}<span class="tag">${tagText}</span></div>
       <dl class="why">
         <dt>Started</dt>${c.beforeHistory ? '<dd class="unknown">Before the recorded history</dd>' : causeList(c.starts, 'No monitored limit crossed')}
+        ${valveRows}
         ${frosts}
         <dt>Stopped</dt>${stopBlock}
       </dl></li>`;

@@ -51,6 +51,14 @@ test('recorded day: the cycle list holds every defrost the chart draws', { skip:
   assert.deepEqual(listed, a.defrosts.map((_, n) => n));
 });
 
+test('recorded day: the 02:24 run fed the buffer, then hot water from 10:47:59', { skip: skipEvening }, () => {
+  const { cycles } = M.analyze(load('logs/history.json'), {});
+  const c = cycles.find((cy) => Math.abs(cy.start - Date.parse('2026-11-25T02:24:01+01:00')) < 1000);
+  assert.ok(c, 'run starting 02:24:01');
+  assert.deepEqual(c.valve.map((s) => s.tank), ['buf', 'dhw']);
+  assert.ok(Math.abs(c.valve[1].from - Date.parse('2026-11-25T10:47:59+01:00')) < 1000);
+});
+
 // Independent check from a second recording: live values #171 and #176 (info-*.jsonl, polled
 // every 15 s) switch on and off together around each defrost the water temperatures show, and
 // at no other time.
