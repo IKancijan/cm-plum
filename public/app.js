@@ -33,7 +33,6 @@ const CIRCUIT_TYPE = { 1: 'Radiators', 2: 'Floor heating' };
 const RANGE_KEY = 'econet.range';
 const LIMITS_PREF = 'econet.limits';
 const HIDDEN_PREF = 'econet.hidden';
-const GAP_MS = 5 * 60000; // break the line where the device was unreachable
 const DAY_MS = 24 * 3600000;
 const C = ' °C';     // keeps the unit on the same line as its number
 
@@ -48,18 +47,13 @@ let hoverIndex = null;
 let lastPollAt = null;
 let charts = null;
 
-// The controller reports 999 for an unplugged sensor and null / "---" for a missing one.
-function reading(v) {
-  return typeof v === 'number' && v !== 999 && v > -60 && v < 200 ? v : null;
-}
+// Parsing and every derived event (runs, defrosts, limit crossings) come from lib/model.js,
+// served as /model.js and shared with the server. This file only draws.
+const M = window.Model;
+const { reading, freqValue, GAP_MS, FREQ_KEY, LIMITS } = M;
 // Circuit and room-thermostat channels report 0 when nothing is connected.
-function circuitReading(v) {
-  const r = reading(v);
-  return r === 0 ? null : r;
-}
-function seriesValue(s, v) {
-  return s.circuit ? circuitReading(v) : reading(v);
-}
+const circuitReading = (v) => M.valueOf('TempCircuit2', v);
+const seriesValue = (s, v) => M.valueOf(s.key, v);
 const seriesByKey = (key) => SERIES.find((s) => s.key === key);
 
 function setting(name) {
@@ -259,77 +253,9 @@ function renderStatus() {
 
 // ---------- analysis shared by the loop, the chart and the cycle list ----------
 
-const freqValue = (p) => (typeof p.v[FREQ_KEY] === 'number' ? p.v[FREQ_KEY] : null);
-const FREQ_KEY = 'MODOperatingfrequency';
-
-let analysisCache = { key: null, value: null };
-function analysis() {
-  const lastT = hist.length ? hist[hist.length - 1].t : 0;
-  const key = `${hist.length}|${lastT}|${state && state.updatedAt}|${state && state.alarms && state.alarms.length}`;
-  if (analysisCache.key === key) return analysisCache.value;
-  const cycles = findCycles(hist);
-  const defrosts = findDefrosts(hist);
-  const enriched = cycles.map((c, k) => {
-    const starts = c.beforeHistory ? null : startCauses(hist, c.startI, k > 0 && cycles[k - 1].stopI != null ? cycles[k - 1].stopI : 0);
-    const stops = c.stop != null ? stopCauses(hist, c.stopI, c.startI) : null;
-    // For a finished run, look at the last sample before the stop: the valve moves back as it stops.
-    const [target, targetBy] = heatTarget(c.startI, c.stopI != null ? c.stopI - 1 : hist.length - 1, starts, c.stop == null);
-    return { ...c, starts, stops, target, targetBy };
-  });
-  const value = { cycles: enriched, defrosts };
-  analysisCache = { key, value };
-  return value;
-}
-
-function valueAt(i, key) {
-  const s = seriesByKey(key);
-  for (let j = i; j >= 0 && hist[i].t - hist[j].t < GAP_MS; j--) {
-    const v = seriesValue(s, hist[j].v[key]);
-    if (v != null) return v;
-  }
-  return null;
-}
-
-// Live value #35 is the 3-way valve: 1 on the buffer, 0 on hot water (confirmed against the panel
-// both ways; #13 flips with it, on/off). Recorded in history as i35.
-const VALVE_LIVE = 35;
-const valveTank = (v) => (v === 0 ? 'dhw' : v === 1 ? 'buf' : null);
-
-function valveAt(i) {
-  for (let j = i; j >= 0 && hist[i].t - hist[j].t < GAP_MS; j--) {
-    const tank = valveTank(hist[j].v[`i${VALVE_LIVE}`]);
-    if (tank) return tank;
-  }
-  return null;
-}
-
-// Where a run's heat goes, as [tank, how we know]. The valve value is used when it's known;
-// older history falls back to whichever tank warmed fastest in the run's last 10 minutes
-// (the valve can switch part-way), then to what started the run.
-function heatTarget(fromI, toI, starts, ongoing) {
-  const valve = (ongoing && valveTank(liveValue(VALVE_LIVE))) || valveAt(toI);
-  if (valve) return [valve, 'valve'];
-  return [guessTarget(fromI, toI, starts), 'guess'];
-}
-
-function guessTarget(fromI, toI, starts) {
-  let a = fromI;
-  while (a < toI && hist[toI].t - hist[a].t > 10 * 60000) a++;
-  const rise = (key) => {
-    const x = valueAt(a, key);
-    const y = valueAt(toI, key);
-    return x != null && y != null ? y - x : null;
-  };
-  const dhw = rise('TempCWU');
-  const buf = rise('TempBuforDown');
-  if (dhw != null && dhw >= 0.5 && (buf == null || dhw > buf)) return 'dhw';
-  if (buf != null && buf >= 0.5 && (dhw == null || buf > dhw)) return 'buf';
-  if (starts && starts.length) {
-    if (starts.some((s) => s.label.startsWith('Hot water'))) return 'dhw';
-    if (starts.some((s) => s.label.startsWith('Buffer'))) return 'buf';
-  }
-  return null;
-}
+// Runs and defrosts as the server worked them out from the recorded history (lib/model.js analyze).
+let serverAnalysis = { cycles: [], defrosts: [], unattached: [], defrostBasis: M.DEFROST_BASIS, lastT: null };
+const analysis = () => serverAnalysis;
 
 function currentRun() {
   const { cycles, defrosts } = analysis();
@@ -341,8 +267,16 @@ function currentRun() {
     running: f != null && f > 0,
     open,
     lastStopped: [...cycles].reverse().find((c) => c.stop != null),
-    defrost: defrosts.find((d) => d.ongoing),
+    defrost: f > 0 ? defrosts.find((d) => d.ongoing) : null,
   };
+}
+
+// A start/stop cause from the model, as [what happened, the numbers behind it].
+function causeText(c) {
+  if (c.type === 'limit' || c.type === 'outdoor') return [c.text, `${c.value.toFixed(1)}${C}, ${c.limitName} ${c.limit}${C}`];
+  if (c.type === 'alarm-cleared') return [`Alarm code ${c.code} cleared`, `at ${fmtTime(c.at)}`];
+  if (c.type === 'alarm') return [`Alarm code ${c.code}`, c.to ? `active ${fmtTime(c.from)} to ${fmtTime(c.to)}` : `active since ${fmtTime(c.from)}`];
+  return [String(c.type), ''];
 }
 
 // ---------- Now: verdict + loop ----------
@@ -366,8 +300,10 @@ function renderVerdict() {
   } else if (typeof v[FREQ_KEY] !== 'number') {
     head = 'The controller doesn\'t report compressor speed.';
   } else if (v[FREQ_KEY] > 0 && run.defrost) {
-    head = `Defrosting the outdoor coil since ${fmtTime(run.defrost.start)}.`;
-    why = 'The heat pump runs in reverse for a few minutes to melt ice, so its outlet water is colder than the inlet.';
+    head = `Defrosting since ${fmtTime(run.defrost.start)}.`;
+    const inT = reading(v.MODwaterinlettemp);
+    const outT = reading(v.MODwateroutlettemp);
+    why = `Water out ${fmtTemp(outT)}, in ${fmtTemp(inT)}, compressor ${v[FREQ_KEY]} Hz.`;
   } else if (v[FREQ_KEY] > 0) {
     const c = run.open;
     const dur = c ? `${c.beforeHistory ? 'over ' : ''}${fmtDuration(Date.now() - c.start)}` : null;
@@ -377,17 +313,10 @@ function renderVerdict() {
     else head = `Compressor running at ${v[FREQ_KEY]} Hz${dur ? ` for ${dur}` : ''}.`;
     const bits = [];
     if (c && !c.beforeHistory) {
-      bits.push(c.starts && c.starts.length
-        ? `Started at ${fmtTime(c.start)} because ${lowerFirst(c.starts[0].label)} (${c.starts[0].detail}).`
-        : `Started at ${fmtTime(c.start)} without crossing a monitored limit, likely heating-curve demand, a schedule, a room thermostat or a pause timer ending.`);
+      const first = c.starts && c.starts.length ? causeText(c.starts[0]) : null;
+      bits.push(first ? `Started at ${fmtTime(c.start)} when ${lowerFirst(first[0])} (${first[1]}).` : `Started at ${fmtTime(c.start)}.`);
     }
-    if (target) {
-      bits.push(c.targetBy === 'valve'
-        ? `The valve is set to ${target === 'dhw' ? 'hot water' : 'the buffer'}.`
-        : `${target === 'dhw' ? 'Hot water' : 'The buffer'} is warming fastest, so that's likely where the heat is going.`);
-      const stopAt = setting(target === 'dhw' ? 'HDWTSetPoint' : 'BuforsetPoint');
-      if (stopAt != null) bits.push(`It usually stops at ${stopAt}${C}.`);
-    }
+    if (target) bits.push(`The valve is set to ${target === 'dhw' ? 'hot water' : 'the buffer'}.`);
     why = bits.join(' ');
   } else {
     head = run.lastStopped && !run.open ? `Resting since ${fmtTime(run.lastStopped.stop)}.` : 'Compressor off.';
@@ -396,9 +325,9 @@ function renderVerdict() {
     const dHyst = setting('HDWTSetPointDownHist');
     const bSet = setting('BuforsetPoint');
     const bHyst = setting('BuforSetTempDownHist');
-    if (dSet != null && dHyst != null && reading(v.TempCWU) != null) next.push(`hot water drops below ${dSet - dHyst}${C} (now ${fmtTemp(reading(v.TempCWU))})`);
-    if (bSet != null && bHyst != null && reading(v.TempBuforDown) != null) next.push(`the buffer drops below ${bSet - bHyst}${C} (now ${fmtTemp(reading(v.TempBuforDown))})`);
-    if (next.length) why = `It starts again when ${next.join(' or ')}, or when the circuits call for heat.`;
+    if (dSet != null && dHyst != null && reading(v.TempCWU) != null) next.push(`hot water ${dSet - dHyst}${C} (now ${fmtTemp(reading(v.TempCWU))})`);
+    if (bSet != null && bHyst != null && reading(v.TempBuforDown) != null) next.push(`buffer ${bSet - bHyst}${C} (now ${fmtTemp(reading(v.TempBuforDown))})`);
+    if (next.length) why = `Reheat points: ${next.join(', ')}.`;
   }
   setHTML($('verdict'), `${esc(head)}${why ? `<span class="verdict-why">${esc(why)}</span>` : ''}`);
 }
@@ -530,50 +459,32 @@ function renderLoop() {
   setHTML($('circuitsIdle'), notes.join(' '));
 }
 
-// Unnamed live values (editParams.informationParams). Meanings are inferred from how they
-// behave, except the ones that match a named reading.
-// PUMP_i (the heat pump's water pump) is #212, confirmed against the panel. #64, #184, #185
-// and #191 behaved the same through runs and idle but are not PUMP_i; their meaning is unknown.
-const PUMP_I_FLAG = 212;
-
-// The heat pump's own target ("Preset temperature" on the panel) is unnamed live value #33.
-// It matched the panel while heating the buffer and went to hot water target + boost (51 + 3)
-// during a hot water run, while #22 stayed at the buffer's value.
-const HP_TARGET_LIVE = 33;
-const HP_TARGET = HP_TARGET_LIVE ? `i${HP_TARGET_LIVE}` : null; // key in history samples
-const HP_HYST = 'MODdT1SH'; // "6. Heating hysteresis" in installer menu 1.2
+// Unnamed live values (editParams.informationParams). Only meanings that were checked are named:
+// against the controller panel (#212 PUMP_i, #35 valve, #33 Preset temperature), or because the
+// value always equals a named regParams reading or the ecoNET diagram variable it matches.
+// Everything else is shown by its number only.
+const PUMP_I_FLAG = M.LIVE.PUMP_I;
+const HP_TARGET_LIVE = M.LIVE.HP_TARGET;
+const HP_TARGET = `i${HP_TARGET_LIVE}`; // key in history samples
+const HP_HYST = M.HP_HYST;
+const VALVE_LIVE = M.LIVE.VALVE;
 
 const LIVE_LABELS = {
-  11: 'Hot water temperature',
-  12: 'Hot water target',
-  21: 'Buffer temperature',
+  11: 'Hot water temperature',      // = TempCWU
+  12: 'Hot water target',           // = HDWTSetPoint
   13: 'On while the valve is on the buffer',
-  22: 'Buffer target (likely)',
-  35: 'Valve: 1 buffer, 0 hot water',
+  21: 'Buffer temperature',         // = TempBuforDown
   33: 'Heat pump preset temperature',
-  34: 'Outdoor temperature',
-  51: 'Hydraulic separator temperature',
-  61: 'Circuit 2 temperature',
-  62: 'Circuit 2 flow target',
-  64: 'On/off flag, meaning unknown',
-  141: 'Compressor frequency',
-  142: 'Compressor load',
-  143: 'Follows compressor speed, meaning unknown',
-  144: 'Fan speed',
-  145: 'High pressure',
-  146: 'Low pressure',
-  151: 'Follows #51',
-  164: 'Evaporating temperature',
-  184: 'On/off flag, meaning unknown',
-  185: 'On/off flag, meaning unknown',
-  186: 'On during pump test',
-  191: 'On/off flag, meaning unknown',
-  202: 'Water outlet',
-  203: 'Water inlet',
+  34: 'Outdoor temperature',        // = TempWthr
+  35: 'Valve: 1 buffer, 0 hot water',
+  51: 'Hydraulic separator temperature', // the ecoNET diagram's temp_sprzeglo
+  61: 'Circuit 2 temperature',      // = TempCircuit2
+  141: 'Compressor frequency',      // = MODOperatingfrequency
+  202: 'Water outlet',              // = MODwateroutlettemp
+  203: 'Water inlet',               // = MODwaterinlettemp
   212: 'PUMP_i water pump',
-  213: 'Fan speed ÷ 10',
 };
-const LIVE_UNITS = { 141: 'Hz', 142: 'A', 144: 'rpm', 145: 'bar', 146: 'bar', 213: '' };
+const LIVE_UNITS = { 141: 'Hz' };
 
 const liveValue = (id) => (state && state.live && state.live[id] ? state.live[id].v : null);
 
@@ -599,14 +510,11 @@ function compressorClock() {
 
 function hpDetailRows() {
   const pump = liveValue(PUMP_I_FLAG);
+  const valve = M.valveTank(liveValue(VALVE_LIVE));
   return [
     ['Compressor clock', ...compressorClock()],
     ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}`],
-    ['High pressure', fmtLive(145, liveValue(145)), '#145'],
-    ['Low pressure', fmtLive(146, liveValue(146)), '#146'],
-    ['Evaporating', fmtLive(164, liveValue(164)), '#164'],
-    ['Compressor load', fmtLive(142, liveValue(142)), '#142, likely amps'],
-    ['Fan speed', fmtLive(144, liveValue(144)), '#144, likely rpm'],
+    ['Valve', valve === 'dhw' ? 'Hot water' : valve === 'buf' ? 'Buffer' : '—', `#${VALVE_LIVE}`],
   ];
 }
 
@@ -687,60 +595,17 @@ function renderLiveTable() {
   const rows = ids
     .filter((id) => !q || `${id} ${LIVE_LABELS[id] || ''} ${live[id].v}`.toLowerCase().includes(q))
     .sort((a, b) => (live[b].changedAt || 0) - (live[a].changedAt || 0) || a - b)
-    .map((id) => `<li><div class="main"><b>${esc(LIVE_LABELS[id] || 'Unknown meaning')}</b><span>#${esc(id)}</span></div>
+    .map((id) => `<li><div class="main"><b>${esc(LIVE_LABELS[id] || 'Not named by the controller')}</b><span>#${esc(id)}</span></div>
       <div class="val">${esc(fmtLive(id, live[id].v))}<small>${live[id].changedAt ? `changed ${fmtAgo(live[id].changedAt)}` : ''}</small></div></li>`);
   setHTML($('liveList'), rows.join('') || `<li class="empty">${ids.length ? 'No values match that filter.' : 'No live values yet.'}</li>`);
 }
 
 // ---------- chart ----------
 
-const diff = (a, b) => (a != null && b != null ? a - b : null);
-
-// Limit bands drawn behind one series at a time. Setpoints come from the sample itself
-// (the server records them with each reading) and fall back to current settings.
-const LIMITS = {
-  TempCWU: {
-    lower: (g) => diff(g('HDWTSetPoint'), g('HDWTSetPointDownHist')),
-    upper: (g) => g('HDWTSetPoint'),
-    lowerName: 'Reheat below', upperName: 'Target', lowerPoint: 'reheat point', upperPoint: 'target',
-    belowText: 'fell below reheat point', reachedText: 'reached target', fellText: 'fell to reheat point',
-  },
-  TempBuforDown: {
-    lower: (g) => diff(g('BuforsetPoint'), g('BuforSetTempDownHist')),
-    upper: (g) => g('BuforsetPoint'),
-    lowerName: 'Reheat below', upperName: 'Target', lowerPoint: 'reheat point', upperPoint: 'target',
-    belowText: 'fell below reheat point', reachedText: 'reached target', fellText: 'fell to reheat point',
-  },
-  TempCircuit2: {
-    lower: (g) => g('Circuit2MinSetTempFloor'),
-    upper: (g) => g('Circuit2MaxSetTempFloor'),
-    lowerName: 'Min flow', upperName: 'Max flow', lowerPoint: 'min flow', upperPoint: 'max flow',
-    belowText: 'dropped below min flow', reachedText: 'reached max flow', fellText: 'dropped to min flow',
-  },
-  TempCircuit3: {
-    lower: (g) => g('Circuit3MinSetTemp'),
-    upper: (g) => g('Circuit3MaxSetTemp'),
-    lowerName: 'Min flow', upperName: 'Max flow', lowerPoint: 'min flow', upperPoint: 'max flow',
-    belowText: 'dropped below min flow', reachedText: 'reached max flow', fellText: 'dropped to min flow',
-  },
-};
-
-// The heat pump restarts below its target by the hot water hysteresis while the valve feeds the
-// hot water tank, and by its own heating hysteresis otherwise.
-const hpHystKey = (g) => (g(`i${VALVE_LIVE}`) === 0 ? 'HDWTSetPointDownHist' : HP_HYST);
-
-if (HP_TARGET) {
-  LIMITS.MODwateroutlettemp = {
-    upper: (g) => g(HP_TARGET),
-    lower: (g) => diff(g(HP_TARGET), g(hpHystKey(g))),
-    lowerName: 'Restart below', upperName: 'HP target', lowerPoint: 'restart point', upperPoint: 'target',
-    belowText: 'dropped below restart point', reachedText: 'reached target', fellText: 'dropped to restart point',
-  };
-}
-
-function sampleGetter(p) {
-  return (name) => (typeof p.v[name] === 'number' ? p.v[name] : setting(name));
-}
+// Limit bands come from lib/model.js (LIMITS): each limit is a controller setting or reported value.
+const hpHystKey = M.hpHystKey;
+const sampleGetter = (p) => M.getter(p, state && state.settings);
+const limitEvents = (samples, key, def) => M.limitEvents(samples, key, def, state && state.settings);
 
 // The charts' time window: a span ending now (live), or ending at a fixed time picked on the
 // timeline scrubber. Kept inside the last 24 h.
@@ -810,7 +675,7 @@ function renderScrub(m) {
     if (k < 0 || k >= N) continue;
     const f = freqValue(p);
     if (f != null) peak[k] = Math.max(peak[k] || 0, f);
-    if (f > 0 && p.v[`i${VALVE_LIVE}`] === 0) dhw[k] = true;
+    if (f > 0 && M.valveTank(p.v[`i${VALVE_LIVE}`]) === 'dhw') dhw[k] = true;
   }
   const w = 1000 / N;
   let area = '';
@@ -907,25 +772,6 @@ function niceStep(span, target) {
   return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
 }
 
-// Moments the selected series crossed its lower limit going down or its upper limit going up.
-function limitEvents(samples, key, def) {
-  const events = [];
-  let prev = null;
-  for (const p of samples) {
-    const val = reading(p.v[key]);
-    if (val == null) { prev = null; continue; }
-    const g = sampleGetter(p);
-    const lo = def.lower(g);
-    const hi = def.upper(g);
-    if (prev != null) {
-      if (lo != null && prev >= lo && val < lo) events.push({ t: p.t, val, kind: 'below' });
-      if (hi != null && prev < hi && val >= hi) events.push({ t: p.t, val, kind: 'reached' });
-    }
-    prev = val;
-  }
-  return events;
-}
-
 // Path through the given points, starting a new segment across gaps in the data.
 function linePath(points, x, y) {
   let d = '';
@@ -966,6 +812,7 @@ function renderChart() {
   $('chartSvg').replaceChildren();
   $('freqSvg').replaceChildren();
   $('freqTitle').hidden = !(samples.length >= 2 && hasFreq);
+  $('freqTitle').textContent = `Compressor speed (Hz). Open circle is a start, filled is a stop, blue bands are defrosts (${analysis().defrostBasis}), the bar on top shows when the PUMP_i water pump is on.`;
   $('freqChart').hidden = !(samples.length >= 2 && hasFreq);
   charts = null;
   renderSampleSize(samples);
@@ -1194,8 +1041,11 @@ function drawFreqChart(frame) {
   }).join('');
   svg.append(svgEl('path', { class: 'farea', d: area }));
   svg.append(svgEl('path', { class: 'fline', d: line }));
-  for (const e of compressorEdges(samples)) {
-    svg.append(svgEl('circle', { class: e.kind === 'stop' ? 'm-stop' : 'm-start', cx: x(e.t), cy: y(0), r: 4 }));
+  // Starts and stops of the runs in the cycle list, so both always show the same runs.
+  for (const c of analysis().cycles) {
+    for (const [t, cls] of [[c.beforeHistory ? null : c.start, 'm-start'], [c.stop, 'm-stop']]) {
+      if (t != null && t >= frame.tMin && t <= frame.tMax) svg.append(svgEl('circle', { class: cls, cx: x(t), cy: y(0), r: 4 }));
+    }
   }
 
   const last = pts.filter(([, v]) => v != null).pop();
@@ -1245,8 +1095,8 @@ function showAt(i) {
   }
 
   const f = freqValue(p);
-  const frost = defrostAt(frame.defrosts, p.t);
-  const stateText = frost ? 'defrosting (inferred)' : f == null ? '' : f > 0 ? `compressor ${f} Hz` : 'compressor off';
+  const frost = M.defrostAt(frame.defrosts, p.t);
+  const stateText = frost ? `defrost, compressor ${f} Hz` : f == null ? '' : f > 0 ? `compressor ${f} Hz` : 'compressor off';
   const rows = series.map((s) => {
     const val = seriesValue(s, p.v[s.key]);
     return `<li style="--c:var(${s.color})"><i class="${s.dashed ? 'dash' : ''}"></i><span>${esc(s.label)}</span><b>${val == null ? '—' : `${val.toFixed(1)}°`}</b></li>`;
@@ -1270,8 +1120,6 @@ function showAt(i) {
   }
   const pump = p.v[`i${PUMP_I_FLAG}`];
   if (pump != null) extra.push(['PUMP_i water pump', pump === 1 ? 'On' : 'Off']);
-  if (p.v.i144 != null) extra.push(['Fan', `${p.v.i144} rpm`]);
-  if (p.v.i142 != null) extra.push(['Compressor load', `${p.v.i142} A`]);
 
   $('readout').innerHTML = `<div class="readout-head"><b>${i == null && viewEnd == null ? `Now, ${fmtTime(p.t)}` : fmtDateTime(p.t)}</b><span>${esc(stateText)}</span></div>
     <ul>${rows.join('')}</ul>
@@ -1330,201 +1178,12 @@ function renderHistoryTable(samples, series) {
 }
 
 // ---------- compressor cycles ----------
-
-// The controller doesn't report why the compressor started or stopped, so each start and
-// stop is matched against the monitored limits in the readings just before it.
-const START_WINDOW_MS = 5 * 60000; // starts can lag the trigger (anti-cycling delays)
-const STOP_WINDOW_MS = 2 * 60000;
-// °C. The controller decides from the same sensors we read, so only rounding and the
-// 5 s sampling gap need absorbing; a wider margin starts blaming limits that weren't reached.
-const NEAR_LIMIT = 0.2;
-const CYCLE_LIMITS = [['TempCWU', 'Hot water'], ['TempBuforDown', 'Buffer'], ['TempCircuit2', 'Circuit 2'], ['TempCircuit3', 'Circuit 3']];
-
-// Start/stop transitions of the compressor, ignoring blips shorter than 30 s.
-function compressorEdges(samples) {
-  const edges = [];
-  for (let i = 1; i < samples.length; i++) {
-    const a = freqValue(samples[i - 1]);
-    const b = freqValue(samples[i]);
-    if (a == null || b == null || samples[i].t - samples[i - 1].t > GAP_MS) continue;
-    if ((a > 0) === (b > 0)) continue;
-    const next = samples[i + 1];
-    if (next && (freqValue(next) > 0) === (a > 0) && next.t - samples[i].t < 30000) continue;
-    edges.push({ i, t: samples[i].t, kind: b > 0 ? 'start' : 'stop' });
-  }
-  return edges;
-}
-
-function findCycles(samples) {
-  const cycles = [];
-  let cur = null;
-  const first = samples.find((p) => freqValue(p) != null);
-  if (first && freqValue(first) > 0) cur = { startI: samples.indexOf(first), start: first.t, beforeHistory: true };
-  for (const e of compressorEdges(samples)) {
-    if (e.kind === 'start' && !cur) cur = { startI: e.i, start: e.t, beforeHistory: false };
-    else if (e.kind === 'stop' && cur) { cycles.push({ ...cur, stopI: e.i, stop: e.t }); cur = null; }
-  }
-  if (cur) cycles.push(cur);
-  return cycles;
-}
-
-function windowBefore(samples, i, ms) {
-  const win = [];
-  for (let j = i; j >= 0 && samples[j].t >= samples[i].t - ms; j--) win.push(samples[j]);
-  return win; // newest first
-}
-
-function seriesIn(win, key) {
-  const s = seriesByKey(key);
-  return win.map((p) => seriesValue(s, p.v[s.key])).filter((v) => v != null);
-}
-
-// A limit only explains a start/stop if it was actually crossed: the value has to have been
-// on the other side earlier in the same off period (for starts) or run (for stops).
-// fromI is the index where that period began.
-function startCauses(samples, i, fromI) {
-  const t = samples[i].t;
-  const win = windowBefore(samples, i, START_WINDOW_MS);
-  const period = samples.slice(fromI, i + 1);
-  const g = sampleGetter(samples[i]);
-  const causes = [];
-
-  for (const [key, name] of CYCLE_LIMITS) {
-    const def = LIMITS[key];
-    const vals = seriesIn(win, key);
-    const lo = def.lower(g);
-    if (!vals.length || lo == null) continue;
-    const v = Math.min(...vals);
-    if (v <= lo + NEAR_LIMIT && seriesIn(period, key).some((x) => x > lo + NEAR_LIMIT)) {
-      causes.push({ label: `${name} ${def.fellText}`, detail: `${v.toFixed(1)}${C}, ${def.lowerName.toLowerCase()} ${lo}${C}` });
-    }
-  }
-
-  // Outdoor crossings: a reading in the window on one side, the reading at start on the other
-  const out = seriesIn(win, 'TempWthr');
-  if (out.length) {
-    const now = out[0];
-    const summerOff = setting('SummerOff');
-    const hMax = setting('MODT4hmax');
-    const hMin = setting('MODT4hmin');
-    if (summerOff != null && now < summerOff && out.some((v) => v >= summerOff)) {
-      causes.push({ label: 'Outdoor dropped below summer-mode off threshold', detail: `${now.toFixed(1)}${C}, threshold ${summerOff}${C}` });
-    }
-    if (hMax != null && now < hMax && out.some((v) => v >= hMax)) {
-      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)}${C}, upper limit ${hMax}${C}` });
-    }
-    if (hMin != null && now > hMin && out.some((v) => v <= hMin)) {
-      causes.push({ label: 'Outdoor back inside heating operating range', detail: `${now.toFixed(1)}${C}, lower limit ${hMin}${C}` });
-    }
-  }
-
-  for (const a of (state && state.alarms) || []) {
-    const to = parseDeviceDate(a.toDate);
-    if (to && to >= t - START_WINDOW_MS && to <= t + 60000) {
-      causes.push({ label: `Alarm code ${a.code} cleared`, detail: `at ${fmtTime(to)}` });
-    }
-  }
-  return causes;
-}
-
-function stopCauses(samples, i, fromI) {
-  const t = samples[i].t;
-  const win = windowBefore(samples, i, STOP_WINDOW_MS);
-  const period = samples.slice(fromI, i + 1);
-  const g = sampleGetter(samples[i]);
-  const causes = [];
-
-  for (const a of (state && state.alarms) || []) {
-    const from = parseDeviceDate(a.fromDate);
-    const to = parseDeviceDate(a.toDate);
-    if (from && from <= t + 60000 && (!to || to >= t - 60000)) {
-      causes.push({ label: `Alarm code ${a.code}`, detail: to ? `active ${fmtTime(from)} to ${fmtTime(to)}` : `active since ${fmtTime(from)}` });
-    }
-  }
-
-  for (const [key, name] of CYCLE_LIMITS) {
-    const def = LIMITS[key];
-    const vals = seriesIn(win, key);
-    const hi = def.upper(g);
-    if (!vals.length || hi == null) continue;
-    const v = Math.max(...vals);
-    if (v >= hi - NEAR_LIMIT && seriesIn(period, key).some((x) => x < hi - NEAR_LIMIT)) {
-      causes.push({ label: `${name} ${def.reachedText}`, detail: `${v.toFixed(1)}${C}, ${def.upperName.toLowerCase()} ${hi}${C}` });
-    }
-  }
-
-  const out = seriesIn(win, 'TempWthr');
-  if (out.length) {
-    const outHigh = Math.max(...out);
-    const outLow = Math.min(...out);
-    const summer = setting('SummerOn');
-    const hMax = setting('MODT4hmax');
-    const hMin = setting('MODT4hmin');
-    if (summer != null && outHigh >= summer) {
-      causes.push({ label: 'Outdoor above summer-mode threshold', detail: `${outHigh.toFixed(1)}${C}, threshold ${summer}${C}` });
-    } else if (hMax != null && outHigh >= hMax) {
-      causes.push({ label: 'Outdoor above heating operating limit', detail: `${outHigh.toFixed(1)}${C}, limit ${hMax}${C}` });
-    }
-    if (hMin != null && outLow <= hMin) {
-      causes.push({ label: 'Outdoor below heating operating limit', detail: `${outLow.toFixed(1)}${C}, limit ${hMin}${C}` });
-    }
-  }
-  return causes;
-}
-
-// ---------- defrost ----------
-
-// The controller exposes no defrost flag we know of. During defrost the heat pump runs in
-// reverse and pulls heat out of the water, so the outlet turns colder than the inlet while
-// the compressor runs. A start-up shows the same dip for a few seconds, hence the minimum duration.
-const DEFROST_DELTA = 1;         // °C outlet below inlet; the device reports these in whole degrees
-const DEFROST_MIN_MS = 60000;
-const DEFROST_MAX_OUTDOOR = 7;   // °C; outdoor coils don't ice up above this
-
-function findDefrosts(samples) {
-  const found = [];
-  let cur = null;
-  const close = (end) => {
-    if (cur && end - cur.start >= DEFROST_MIN_MS && (cur.outdoorMin == null || cur.outdoorMin <= DEFROST_MAX_OUTDOOR)) {
-      found.push({ ...cur, end, modes: [...cur.modes] });
-    }
-    cur = null;
-  };
-
-  for (let i = 0; i < samples.length; i++) {
-    const p = samples[i];
-    if (cur && i > 0 && p.t - samples[i - 1].t > GAP_MS) close(samples[i - 1].t);
-
-    const inT = reading(p.v.MODwaterinlettemp);
-    const outT = reading(p.v.MODwateroutlettemp);
-    const reversed = freqValue(p) > 0 && inT != null && outT != null && inT - outT >= DEFROST_DELTA;
-    if (!reversed) {
-      if (cur) { cur.modeAfter = p.v.MODONOFF; close(p.t); }
-      continue;
-    }
-    if (!cur) {
-      cur = { start: p.t, maxDelta: 0, outdoorMin: null, modes: new Set(), modeBefore: i > 0 ? samples[i - 1].v.MODONOFF : undefined };
-    }
-    cur.maxDelta = Math.max(cur.maxDelta, inT - outT);
-    const outdoor = reading(p.v.TempWthr);
-    if (outdoor != null) cur.outdoorMin = cur.outdoorMin == null ? outdoor : Math.min(cur.outdoorMin, outdoor);
-    if (typeof p.v.MODONOFF === 'number') cur.modes.add(p.v.MODONOFF);
-  }
-  if (cur) { cur.ongoing = true; close(Date.now()); }
-  return found;
-}
-
-function defrostAt(defrosts, t) {
-  return defrosts.find((d) => t >= d.start && t <= d.end);
-}
+// Runs, their causes and defrosts come from the server's analysis (lib/model.js analyze).
 
 function defrostDetail(d) {
-  const parts = [`water out up to ${d.maxDelta}${C} colder than in`];
-  if (d.outdoorMin != null) parts.push(`outdoor ${d.outdoorMin.toFixed(1)}${C}`);
-  if (typeof d.modeBefore === 'number' && d.modes.length) {
-    const changed = d.modes.some((mm) => mm !== d.modeBefore);
-    parts.push(changed ? `MODONOFF ${d.modeBefore} to ${d.modes.join('/')}` : `MODONOFF unchanged (${d.modeBefore})`);
-  }
+  const parts = [];
+  if (d.minOutlet != null && d.maxInlet != null) parts.push(`water out down to ${d.minOutlet}${C}, in up to ${d.maxInlet}${C}`);
+  parts.push(`up to ${d.maxDelta}${C} colder out than in`);
   return parts.join(', ');
 }
 
@@ -1554,7 +1213,7 @@ function renderCycles() {
   let ribbon = '';
   let runMs = 0;
   for (const c of cycles) {
-    const end = c.stop != null ? c.stop : run.running ? now : hist[hist.length - 1].t;
+    const end = c.stop != null ? c.stop : run.running ? now : c.lastT;
     if (end < t0) continue;
     runMs += end - Math.max(c.start, t0);
     ribbon += `<span class="r-${c.target || 'run'}" style="left:${pct(c.start)};width:${width(c.start, end)}"></span>`;
@@ -1571,30 +1230,37 @@ function renderCycles() {
     <div><span>Time running</span><b>${cycles.length ? fmtDuration(runMs) : '—'}</b></div>
     <div><span>Average run</span><b>${avg != null ? fmtDuration(avg) : '—'}</b></div>`);
 
-  // List, newest first
-  const list = [...cycles].reverse();
-  const shownList = showAllCycles ? list : list.slice(0, 5);
-  const causeList = (arr, unknown, hint) => (arr && arr.length
-    ? arr.map((x) => `<dd>${esc(x.label)} <span>(${esc(x.detail)})</span></dd>`).join('')
-    : `<dd class="unknown">${esc(unknown)}${hint ? ` <span>(${esc(hint)})</span>` : ''}</dd>`);
-  const items = shownList.map((c) => {
+  // List, newest first. Every defrost the chart shows is in here: inside its run, or on its own
+  // row when no recorded run overlaps it.
+  const frostRow = (d) => `<dt>Defrost</dt><dd>${fmtTime(d.start)} to ${d.ongoing && run.running ? 'now' : fmtTime(d.end)}, ${fmtDuration(d.end - d.start)} <span>(${esc(defrostDetail(d))})</span></dd>`;
+  const rows = [
+    ...cycles.map((c) => ({ t: c.start, c })),
+    ...(analysis().unattached || []).map((n) => ({ t: defrosts[n].start, d: defrosts[n] })),
+  ].sort((a, b) => b.t - a.t);
+  const shownList = showAllCycles ? rows : rows.slice(0, 5);
+  const causeList = (arr, none) => (arr && arr.length
+    ? arr.map((x) => { const [what, numbers] = causeText(x); return `<dd>${esc(what)}${numbers ? ` <span>(${esc(numbers)})</span>` : ''}</dd>`; }).join('')
+    : `<dd class="unknown">${esc(none)}</dd>`);
+  const items = shownList.map(({ c, d }) => {
+    if (d) {
+      return `<li class="cyc"><div class="cyc-head"><b>${fmtTime(d.start)} to ${fmtTime(d.end)}</b><span class="dur">${fmtDuration(d.end - d.start)}</span></div>
+        <dl class="why">${frostRow(d)}<dt>Run</dt><dd class="unknown">No recorded run overlaps it <span>(data gap)</span></dd></dl></li>`;
+    }
     const running = c.stop == null && run.running;
     const [tagName, tagVar] = TARGET_INFO[c.target] || [null, null];
-    const tagText = tagName && (c.targetBy === 'valve' ? tagName : `Likely ${lowerFirst(tagName)}`);
+    const tagText = tagName ? `Valve on ${lowerFirst(tagName)}` : 'Valve not recorded';
     const end = c.stop != null ? c.stop : running ? now : null;
-    const head = `${c.beforeHistory ? 'Before 24 h ago' : fmtTime(c.start)} to ${c.stop != null ? fmtTime(c.stop) : running ? 'now' : 'unknown'}`;
+    const head = `${c.beforeHistory ? `Before ${fmtTime(c.start)}` : fmtTime(c.start)} to ${c.stop != null ? fmtTime(c.stop) : running ? 'now' : 'unknown'}`;
     const dur = end != null ? `${running ? 'running' : 'ran'} ${c.beforeHistory ? 'over ' : ''}${fmtDuration(end - c.start)}` : '';
-    const cycleEnd = end != null ? end : now;
-    const frosts = defrosts.filter((d) => d.start <= cycleEnd && d.end >= c.start)
-      .map((d) => `<dt>Defrost</dt><dd>${fmtTime(d.start)} to ${d.ongoing ? 'now' : fmtTime(d.end)}, ${fmtDuration(d.end - d.start)} <span>(${esc(defrostDetail(d))})</span></dd>`).join('');
+    const frosts = c.defrosts.map((n) => frostRow(defrosts[n])).join('');
     let stopBlock;
-    if (c.stop != null) stopBlock = causeList(c.stops, 'No monitored limit reached', 'likely a schedule, room thermostat or the controller\'s own timing');
+    if (c.stop != null) stopBlock = causeList(c.stops, 'No monitored limit reached');
     else if (running) stopBlock = '<dd class="unknown">Still running</dd>';
     else stopBlock = '<dd class="unknown">Stop not recorded <span>(data gap)</span></dd>';
     return `<li class="cyc${running ? ' running' : ''}"${tagVar ? ` style="--c:var(${tagVar})"` : ''}>
-      <div class="cyc-head"><b>${head}</b>${dur ? `<span class="dur">${dur}</span>` : ''}${tagText ? `<span class="tag">${tagText}</span>` : ''}</div>
+      <div class="cyc-head"><b>${head}</b>${dur ? `<span class="dur">${dur}</span>` : ''}<span class="tag">${tagText}</span></div>
       <dl class="why">
-        <dt>Started</dt>${c.beforeHistory ? '<dd class="unknown">Before the recorded history</dd>' : causeList(c.starts, 'No monitored limit crossed', 'likely heating-curve demand, a schedule, room thermostat or a pause timer ending')}
+        <dt>Started</dt>${c.beforeHistory ? '<dd class="unknown">Before the recorded history</dd>' : causeList(c.starts, 'No monitored limit crossed')}
         ${frosts}
         <dt>Stopped</dt>${stopBlock}
       </dl></li>`;
@@ -1602,8 +1268,8 @@ function renderCycles() {
   // Running durations tick every minute; compare structure only.
   setHTML($('cycleList'), items.length ? items.join('') : '<li class="cyc-empty">No compressor cycles recorded in the last 24 hours yet.</li>');
   const more = $('cycMore');
-  more.hidden = list.length <= 5;
-  more.textContent = showAllCycles ? 'Show the latest 5' : `Show all ${list.length}`;
+  more.hidden = rows.length <= 5;
+  more.textContent = showAllCycles ? 'Show the latest 5' : `Show all ${rows.length}`;
 }
 
 // ---------- bottom sheet: details and editing ----------
@@ -1676,7 +1342,7 @@ function nodeSheet(id) {
     const text = f > 0 ? `Running at ${f} Hz. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.${rise}` : f === 0 ? `Idle. Water in ${fmtTemp(inT)}, out ${fmtTemp(outT)}.` : '';
     return ['Heat pump', sheetHero(outT, text) + sparkline('MODwateroutlettemp')
       + `<ul class="set-list">${hpTargetRows()}${hpDetailRows().map(([l, val, n]) => readRow(l, val, n)).join('')}</ul>
-      <p class="sheet-note">These values are worked out from how they behave. The controller doesn't name them.</p>`];
+      <p class="sheet-note"># is the controller's number for an unnamed live value.</p>`];
   }
   if (id === 'dhw') {
     const set = setting('HDWTSetPoint');
@@ -2131,6 +1797,14 @@ function connect() {
     if (flipped) render(); else renderStatus();
   });
 
+  es.addEventListener('analysis', (ev) => {
+    serverAnalysis = JSON.parse(ev.data);
+    if (!state) return;
+    renderNow();
+    renderCycles();
+    renderChart();
+  });
+
   es.addEventListener('sample', (ev) => {
     const sample = JSON.parse(ev.data);
     if (hist.length && sample.t <= hist[hist.length - 1].t) return;
@@ -2219,6 +1893,7 @@ async function init() {
   loadSnapshots();
   try {
     hist = await (await fetch('/api/history')).json();
+    serverAnalysis = await (await fetch('/api/analysis')).json();
   } catch { /* history is a nice-to-have; live data still flows */ }
   connect();
 

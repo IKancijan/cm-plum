@@ -40,7 +40,7 @@
       <div class="block">
         <div class="block-head">
           <h2>Inside the heat pump</h2>
-          <span class="note">Worked out from behaviour; the controller doesn't name these</span>
+          <span class="note">Values the controller reports; # is its live value number</span>
         </div>
         <div class="stats" id="hpDetails"></div>
       </div>
@@ -82,7 +82,7 @@
               <svg id="chartSvg" aria-hidden="true"></svg>
               <p class="empty" id="chartEmpty" hidden>Collecting data. The chart fills in as readings arrive.</p>
             </div>
-            <p class="chart-sub" id="freqTitle">Compressor speed (Hz). Open circle is a start, filled is a stop, blue bands are defrosts, the bar on top shows when the PUMP_i water pump is on.</p>
+            <p class="chart-sub" id="freqTitle">Compressor speed (Hz). Open circle is a start, filled is a stop, blue bands are defrosts (outlet colder than inlet while running), the bar on top shows when the PUMP_i water pump is on.</p>
             <div class="chart" id="freqChart"><svg id="freqSvg" aria-hidden="true"></svg></div>
           </div>
           <div class="scrub-box" id="scrubBox">
@@ -114,15 +114,15 @@
       <!-- Cycles -->
       <section class="panel" id="p-cycles" aria-labelledby="cycTitle">
         <h2 class="panel-title" id="cycTitle">Compressor cycles</h2>
-        <p class="panel-lede">Why the compressor started and stopped, worked out from the readings just before each change. The controller doesn't report the reason itself.</p>
+        <p class="panel-lede">Each run with the limits the readings crossed just before it started and stopped. The controller doesn't report a reason itself, so a run with no crossing shows none.</p>
         <div class="ribbon-card">
           <p class="stops-now" id="stopsNow"></p>
           <div class="ribbon" id="ribbon" role="img" aria-label="Compressor runs over the last 24 hours"></div>
           <div class="ribbon-axis" id="ribbonAxis"></div>
           <div class="ribbon-key">
-            <span><i class="k-dhw"></i>Heating hot water (likely)</span>
-            <span><i class="k-buf"></i>Heating buffer (likely)</span>
-            <span><i class="k-run"></i>Running</span>
+            <span><i class="k-dhw"></i>Valve on hot water</span>
+            <span><i class="k-buf"></i>Valve on buffer</span>
+            <span><i class="k-run"></i>Running, valve not recorded</span>
             <span><i class="k-frost"></i>Defrost</span>
           </div>
           <div class="totals" id="totals"></div>
@@ -194,6 +194,7 @@
     <div class="sheet-body" id="sheetBody"></div>
   </dialog>
 
+  <script src="/model.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
