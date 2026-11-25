@@ -1,0 +1,481 @@
+{
+ "regProd": 100,
+ "regAllowed": null,
+ "ecosrvPort": "443",
+ "mainSrv": true,
+ "modulePanelSoftVer": "S004.73_1.50",
+ "ecosrvSoftVer": "3.2.3888",
+ "moduleASoftVer": "S004.43",
+ "eth0": "0.0.0.0",
+ "tilesET": [
+  {
+   "edname": "WS1",
+   "type": "tile_pump"
+  },
+  {
+   "edname": "MODFunctionsetting",
+   "type": "tile_pump"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "HDWTSetPoint",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit1EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit2BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit2ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit2EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit2MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit3BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit3ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit3EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit3MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit4BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit4ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit4EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit4MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit5BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit5ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit5EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit5MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit6BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit6MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit6ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit6EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit7BaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit7MixerCoolBaseTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit7ComfortTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": "Circuit7EcoTemp",
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_temp"
+  },
+  {
+   "edname": null,
+   "type": "tile_text"
+  },
+  {
+   "edname": "Work_state_set_pump2",
+   "type": "tile_pump"
+  },
+  {
+   "edname": "Work_state_set_pump2",
+   "type": "tile_pump"
+  },
+  {
+   "edname": "Work_state_set_pump3",
+   "type": "tile_pump"
+  },
+  {
+   "edname": "Work_state_set_pump4",
+   "type": "tile_pump"
+  },
+  {
+   "edname": "Work_state_set_pump5",
+   "type": "tile_pump"
+  }
+ ],
+ "etPasswords": {
+  "1": "676015d3f7b293495beaf3827cbe3ae9a873866c21367a7dc969a2dae9ecf4d6f3d7fca2225c255a8858dfb93a7843669bdf20749f7443897f98a47289849500",
+  "2": "65c5c6dd34bf2c6ef2991bca4da7f80bb95480b30edcc547221850ef80d167d63aa2960dd610037d1867e1203e797b3991bc1ea18b575de0152f2a3c5c3d62a1",
+  "3": "200ec608217b461168065ccce0c501e7b35a4490c965f0c908fa48f0d2599f2482b31ff69879ce6fbde30d1c8c722c8179762a45add9ef758bcc6e23e8f7ef8d",
+  "4": "676015d3f7b293495beaf3827cbe3ae9a873866c21367a7dc969a2dae9ecf4d6f3d7fca2225c255a8858dfb93a7843669bdf20749f7443897f98a47289849500"
+ },
+ "encryption": "psk2",
+ "schemaID": 5,
+ "wlan0": "REDACTED",
+ "remoteMenu": false,
+ "regType": 0,
+ "schema": {},
+ "regRefresh": 5,
+ "tiles": null,
+ "protocolType": "gm3_pomp",
+ "controllerID": "REDACTED",
+ "moduleEcoSTERSoftVer": null,
+ "schedules": {},
+ "econetConfVer": "1.00",
+ "password": "REDACTED",
+ "prodLogo": 100,
+ "fuelConsumptionCalc": false,
+ "regImgID": 0,
+ "settingsVer": 151,
+ "signal": "-53",
+ "logFl": 0,
+ "etConfDesc": {
+  "lang": "",
+  "client": "100",
+  "regname": "REDACTED"
+ },
+ "history": [
+  "Circuit4thermostatTemp",
+  "TempWthr",
+  "MODONOFF3",
+  "MODONOFF2",
+  "TempCWU",
+  "MODONOFF5",
+  "MODONOFF4",
+  "TempCircuit6",
+  "Circuit5thermostatTemp",
+  "TempBuforUp",
+  "MODONOFF",
+  "TempBuforDown",
+  "Circuit1CurrentTemp",
+  "Circuit7thermostatTemp",
+  "MODwaterinlettemp",
+  "MODwateroutlettemp",
+  "Circuit6thermostatTemp",
+  "MODwateroutlettemp3",
+  "MODwateroutlettemp2",
+  "MODwateroutlettemp5",
+  "Circuit1thermostat",
+  "Circuit2thermostatTemp",
+  "MODwateroutlettemp4",
+  "TempCircuit5",
+  "TempCircuit4",
+  "TempCircuit7",
+  "Circuit3thermostatTemp",
+  "MODOperatingfrequency",
+  "TempCircuit3",
+  "TempCircuit2"
+ ],
+ "uid": "REDACTED",
+ "routerType": "mr3020-v3",
+ "etNewConfTrans": true,
+ "ecosrvAddr": "REDACTED",
+ "softVer": "3.2.3888",
+ "quality": 76,
+ "moduleCSoftVer": null,
+ "lan": false,
+ "moduleLambdaSoftVer": null,
+ "panelsNames": [],
+ "modulesVers": [
+  [
+   "lbModuleAVerCurr",
+   "S004.43",
+   1
+  ],
+  [
+   "lbPanelVer_100Curr",
+   "S004.73",
+   100
+  ]
+ ],
+ "key": "REDACTED",
+ "servicePassword": "c6001d5b2ac3df314204a8f9d7a00e1503c9aba0fd4538645de4bf4cc7e2555cfe9ff9d0236bf327ed3e907849a98df4d330c4bea551017d465b4c1d9b80bcb0",
+ "ssid": "REDACTED",
+ "wifi": true,
+ "panelVer": "S004.73_1.50",
+ "alarms": [
+  {
+   "toDate": "2026-11-25 15:58:25",
+   "code": 78,
+   "fromDate": "2026-11-25 15:53:25",
+   "service": false
+  },
+  {
+   "toDate": "2026-11-22 13:52:29",
+   "code": 6,
+   "fromDate": "2026-11-22 13:51:34",
+   "service": false
+  },
+  {
+   "toDate": "2026-11-21 14:07:17",
+   "code": 25,
+   "fromDate": "2026-11-21 14:06:49",
+   "service": false
+  }
+ ],
+ "login": "admin",
+ "moduleBSoftVer": null,
+ "etConfVer": "S004.73_1.50"
+}
