@@ -57,7 +57,16 @@ const clients = new Set();
 // ---------- device access ----------
 
 const device = createDevice({ host: CONFIG.host, user: CONFIG.user, pass: CONFIG.pass, timeoutMs: CONFIG.requestTimeoutMs });
-const fetchDevice = device.fetchJson;
+
+// The last answer of each polled endpoint, exactly as the controller sent it, kept in memory only.
+// scripts/capture.js reads these from /api/raw so test fixtures never cost the controller a request.
+const lastRaw = {};
+
+async function fetchDevice(endpoint) {
+  const json = await device.fetchJson(endpoint);
+  if (!endpoint.includes('?')) lastRaw[endpoint] = { t: Date.now(), body: json };
+  return json;
+}
 
 // ---------- polling ----------
 
@@ -450,6 +459,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/state') return sendJson(res, state);
   if (url.pathname === '/api/history') return sendJson(res, history);
   if (url.pathname === '/api/analysis') return sendJson(res, analysis || computeAnalysis());
+  if (url.pathname === '/api/raw') return sendJson(res, lastRaw);
   if (url.pathname === '/api/param') return handleParamWrite(req, res);
   if (url.pathname === '/api/snapshots') return handleSnapshots(req, res);
   if (url.pathname === '/api/snapshots/restore') return handleRestore(req, res);

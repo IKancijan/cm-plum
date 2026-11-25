@@ -53,15 +53,26 @@ for 14 days:
 
 Each log starts the day with a full snapshot, then records only what changed.
 
-To turn the API answers and recordings into test fixtures, run this on the Pi:
+### Controller endpoints
+
+The dashboard calls only `regParams`, `sysParams` and `editParams` (polling), plus `newParam`
+when you change a setting. `lib/device.js` refuses any other endpoint before opening a
+connection, and `npm test` checks that no code names one. Requests to other endpoints
+(`regParamsData` and the `rm*` family) have brought the heat pump to a complete stop.
+
+### Test fixtures
+
+To turn what the dashboard has already recorded into test fixtures, run this on the Pi while the
+dashboard is running:
 
 ```bash
 cd ~/econet-dashboard && npm run capture
 ```
 
-It saves every API endpoint that answers to `test/fixtures/api/`, and copies the recordings to
-`test/fixtures/logs/`. The controller's uid, Wi-Fi name, IP and cloud address are replaced with
-`REDACTED` first.
+It sends nothing to the controller. It saves the last `regParams`, `sysParams` and `editParams`
+answers the dashboard polled (from its `/api/raw`) to `test/fixtures/api/`, and copies the
+recordings to `test/fixtures/logs/`. The controller's uid, Wi-Fi name, IP and cloud address are
+replaced with `REDACTED` first.
 
 To see the defrosts in a recording, and any logged value that changes only at defrosts:
 
