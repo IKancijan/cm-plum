@@ -84,7 +84,7 @@ function renderManual() {
   const k = setting('Circuit2CurveFloor');
   const shift = setting('Circuit2Curveshift');
   const W = $('manualSvg').parentElement.clientWidth - 20;
-  const sig = JSON.stringify([out, target, flow, k, shift, W]);
+  const sig = JSON.stringify([out, target, flow, k, shift, W, hourlyData.length]);
   if (sig === manualCache || W <= 0) return;
   manualCache = sig;
 
@@ -148,12 +148,46 @@ function renderManual() {
     svg.append(t);
   }
 
+  // Dashed: the current curve moved up by the shift. The manual says the shift moves the curve in
+  // parallel (p.27) but not its unit; one step is drawn as 1 °C. Every manual line is
+  // 20 + k * shape(outdoor), so the current curve's own line follows from the traced shape.
+  if (typeof k === 'number' && typeof shift === 'number') {
+    const pts = manualData.shape.map(([o, g]) => [o, 20 + k * g + shift]).filter(([, f]) => f >= f0 && f <= f1);
+    if (pts.length > 1) {
+      svg.append(svgEl('path', {
+        d: pts.map(([o, f], i) => `${i ? 'L' : 'M'}${x(o).toFixed(1)},${y(f).toFixed(1)}`).join(''),
+        fill: 'none', stroke: cssVar('--s-c2'), 'stroke-width': 2.2, 'stroke-dasharray': '7 5',
+      }));
+      const [lo, lf] = pts[pts.length - 1];
+      const t = svgEl('text', { class: 'tick', x: lo <= o1 + 0.5 ? m.left + iw + 4 : x(lo), y: y(lf) + 4, fill: cssVar('--s-c2'), 'font-weight': 600 });
+      t.textContent = `${k}${shift >= 0 ? '+' : '−'}${Math.abs(shift)}`;
+      svg.append(t);
+    }
+  }
+
   // Where the controller is now.
   const inChart = (o, f) => o != null && f != null && o <= o0 && o >= o1 && f >= f0 && f <= f1;
   if (inChart(out, flow)) svg.append(svgEl('circle', { cx: x(out), cy: y(flow), r: 6, fill: 'none', stroke: cssVar('--ink'), 'stroke-width': 2 }));
   if (inChart(out, target)) svg.append(svgEl('circle', { cx: x(out), cy: y(target), r: 5.5, fill: cssVar('--crit'), stroke: cssVar('--panel'), 'stroke-width': 1.5 }));
 
-  $('manualSub').textContent = 'Flow temperature (°C) against outdoor temperature (°C). Lines traced from the chart in the controller manual (HPCU360iCMP, p.20), within about 1 °C. The manual doesn\'t say which curve shift its lines are drawn for.';
+  // How far above the current curve's line the controller's calculated flow actually ran, over
+  // the recorded hours with today's curve and shift.
+  let measured = '';
+  if (typeof k === 'number' && typeof shift === 'number') {
+    const diffs = hourlyData
+      .filter((h) => h.set && h.setFrom === 'samples' && h.set.Circuit2CurveFloor === k && h.set.Circuit2Curveshift === shift && h.cover >= M.MIN_COVER && h.out != null && h.target != null)
+      .map((h) => h.target - M.manualCurveFlow(manualData.shape, k, h.out))
+      .filter((d) => Number.isFinite(d))
+      .sort((a, b) => a - b);
+    if (diffs.length) {
+      const med = diffs[diffs.length >> 1];
+      measured = ` Over ${diffs.length} recorded hour${diffs.length === 1 ? '' : 's'} with these settings, the calculated flow ran ${med.toFixed(1)}${C} above the ${k} line (half the hours within ${diffs[Math.floor(diffs.length / 4)].toFixed(1)} to ${diffs[Math.floor((diffs.length * 3) / 4)].toFixed(1)}${C}).`;
+    }
+  }
+  $('manualSub').textContent = 'Flow temperature (°C) against outdoor temperature (°C). Lines traced from the chart in the controller manual (HPCU360iCMP, p.20), within about 1 °C. '
+    + (typeof k === 'number' && typeof shift === 'number'
+      ? `Dashed: your curve ${k} moved up by its shift ${shift >= 0 ? '+' : '−'}${Math.abs(shift)}, drawn as 1 °C per step (the manual says the shift moves the curve in parallel, p.27, but not by how much).${measured}`
+      : 'The manual doesn\'t say which curve shift its lines are drawn for.');
   const parts = [];
   if (out != null) parts.push(`Outdoor <b>${out.toFixed(1)}${C}</b>`);
   parts.push(`<span class="dot target"></span>calculated flow <b>${target != null ? `${target.toFixed(1)}${C}` : '—'}</b>`);
