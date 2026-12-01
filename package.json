@@ -5,7 +5,10 @@
   "description": "Local live dashboard for an ecoNET-300 / ecoMAX360i controller",
   "main": "server.js",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test",
+    "capture": "node scripts/capture.js",
+    "find-flags": "node scripts/find-flags.js"
   },
   "engines": {
     "node": ">=18"

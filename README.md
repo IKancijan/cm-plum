@@ -21,6 +21,82 @@ Then open http://localhost:8080.
 | `READONLY`      | `0`             | `1` disables changing settings                                   |
 | `DATA_DIR`      | `./data`        | History and log directory                                        |
 
+## How the data is read
+
+`lib/model.js` is the single source of truth. It parses the controller's API responses and
+derives everything the page shows: compressor runs, defrosts, the limit crossings shown as
+start/stop reasons, and which tank a run heated. The server runs it on the recorded history and
+pushes the result (`/api/analysis`, SSE `analysis`). The page loads the same file as `/model.js`
+and only draws, so the chart and the cycle list can't disagree.
+
+Rules it follows:
+
+- A value with no name from the controller is shown by its number (`#142`). It gets a label only
+  after being checked against the panel (#212 PUMP_i, #35 valve, #33 preset temperature), or when
+  it always equals a named reading.
+- The tank a run heated comes only from the valve (#35). Without a valve reading the run says
+  "Valve not recorded".
+- A start or stop reason is listed only when the recorded data crosses a controller limit, or an
+  alarm is active. Otherwise the reason is left blank.
+- A defrost is a stretch where the compressor runs while the water leaves the heat pump at least
+  2 °C colder than it came in, for at least a minute. Both thresholds come from the recording in
+  `test/fixtures/logs`. The outdoor temperature plays no part, because the weather sensor doesn't
+  see the air at the outdoor coil. Live values #171 and #176 switched on and off with every one of
+  those defrosts and at no other time, and are now recorded. Once confirmed on the panel, one of
+  them can replace this rule (`DEFROST_FLAG` in `lib/model.js`).
+
+## Recordings and test data
+
+Besides `history.json` (24 h of chart samples), the server writes daily logs to `DATA_DIR`, kept
+for 14 days:
+
+- `info-<day>.jsonl`: every live value (`editParams.informationParams`).
+- `reg-<day>.jsonl`: every `regParams` value.
+
+Each log starts the day with a full snapshot, then records only what changed.
+
+### Controller endpoints
+
+The dashboard calls only `regParams`, `sysParams` and `editParams` (polling), plus `newParam`
+when you change a setting. `lib/device.js` refuses any other endpoint before opening a
+connection, and `npm test` checks that no code names one. Requests to other endpoints
+(`regParamsData` and the `rm*` family) have brought the heat pump to a complete stop.
+
+### Test fixtures
+
+To turn what the dashboard has already recorded into test fixtures, run this on the Pi while the
+dashboard is running:
+
+```bash
+cd ~/econet-dashboard && npm run capture
+```
+
+It sends nothing to the controller. It saves the last `regParams`, `sysParams` and `editParams`
+answers the dashboard polled (from its `/api/raw`) to `test/fixtures/api/`, and copies the
+recordings to `test/fixtures/logs/`. The controller's uid, Wi-Fi name, IP and cloud address are
+replaced with `REDACTED` first.
+
+To see the defrosts in a recording, and any logged value that changes only at defrosts:
+
+```bash
+npm run find-flags
+```
+
+### Tests
+
+```bash
+npm test
+```
+
+Uses Node's built-in test runner, so there's nothing to install. Tests that need a captured
+fixture are reported as skipped until the fixture exists. `test/fixtures/logs/expected.json`
+lists the defrosts confirmed in a recording, for example:
+
+```json
+{ "window": { "from": "2026-11-24T17:34:00+01:00", "to": "2026-11-25T01:59:00+01:00" },
+  "defrosts": [{ "start": "2026-11-24T18:12:30+01:00" }] }
+```
+
 ## Raspberry Pi
 
 Works on any Pi running Raspberry Pi OS (Bookworm or newer); a Pi Zero 2 W is plenty.

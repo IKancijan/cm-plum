@@ -1,7 +1,8 @@
 // ecoNET-300 dashboard server.
 // Polls the controller, keeps a rolling history, and pushes changes to browsers over
 // Server-Sent Events. The only write it performs is POST /api/param -> newParam, limited
-// to settings that have a real min..max range (see isWritable).
+// to settings that have a real min..max range (see isWritable in lib/model.js). Parsing and every derived
+// event (runs, defrosts, limit crossings) come from lib/model.js, shared with the page.
 
 const http = require('http');
 const fs = require('fs');
@@ -32,36 +33,10 @@ const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const CHANGES_LOG = path.join(DATA_DIR, 'changes.log');
 const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 
-// Live values worth charting. Anything else in regParams.curr is still shown on the dashboard.
-const HISTORY_KEYS = [
-  'TempWthr', 'TempCWU', 'TempBuforDown', 'TempBuforUp',
-  'MODwateroutlettemp', 'MODwaterinlettemp', 'MODOperatingfrequency',
-  'MODONOFF', // unknown operating-state code; recorded to check whether it flags defrost
-  'Circuit1CurrentTemp', 'TempCircuit2', 'TempCircuit3',
-  'Circuit1thermostat', 'Circuit2thermostatTemp', 'Circuit3thermostatTemp', // room temperatures
-];
-
-// Setpoints recorded alongside readings, so limit lines on the chart stay right after a change.
-const HISTORY_SETTINGS = [
-  'HDWTSetPoint', 'HDWTSetPointDownHist', 'BuforsetPoint', 'BuforSetTempDownHist',
-  'Circuit2MinSetTempFloor', 'Circuit2MaxSetTempFloor',
-  'Circuit3MinSetTemp', 'Circuit3MaxSetTemp',
-  'MODdT1SH', // heat pump heating hysteresis, the lower edge of the HP outlet band
-];
-
-// Unnamed live values (editParams.informationParams) kept in the chart history as i<id>.
-// Meanings are inferred from behaviour, except #212, which is PUMP_i (confirmed against the panel).
-// #64, #184, #185 and #191 were PUMP_i candidates; still recorded while their meaning is unknown.
-// #33 is the heat pump's Preset temperature, the top of the HP outlet limit band (it followed hot
-// water target + boost during a hot water run). #22 is likely the buffer's target.
-// #35 is the 3-way valve (1 buffer, 0 hot water); #13 flips with it.
-const HISTORY_LIVE = [51, 62, 142, 144, 145, 146, 164, 64, 184, 185, 191, 212, 22, 33, 13, 35];
-
-// Secrets and noise that never leave the server.
-const SYS_FIELDS = [
-  'controllerID', 'uid', 'softVer', 'moduleASoftVer', 'modulePanelSoftVer', 'ecosrvAddr',
-  'routerType', 'ssid', 'signal', 'quality', 'wlan0', 'protocolType', 'regRefresh', 'alarms',
-];
+// What gets recorded and how API responses are read lives in lib/model.js, shared with the page.
+const Model = require('./lib/model');
+const { createDevice } = require('./lib/device');
+const MODEL_JS = fs.readFileSync(require.resolve('./lib/model'));
 
 const state = {
   online: false,
@@ -81,33 +56,16 @@ const clients = new Set();
 
 // ---------- device access ----------
 
-function fetchDevice(endpoint) {
-  const auth = Buffer.from(`${CONFIG.user}:${CONFIG.pass}`).toString('base64');
-  return new Promise((resolve, reject) => {
-    const req = http.get({
-      host: CONFIG.host,
-      path: `/econet/${endpoint}`,
-      headers: { Authorization: `Basic ${auth}` },
-      timeout: CONFIG.requestTimeoutMs,
-    }, (res) => {
-      let body = '';
-      res.setEncoding('utf8');
-      res.on('data', (chunk) => { body += chunk; });
-      res.on('end', () => {
-        if (res.statusCode === 401) return reject(new Error('Device rejected the login (401). Check ECONET_USER / ECONET_PASS.'));
-        if (res.statusCode !== 200) return reject(new Error(`${endpoint}: HTTP ${res.statusCode}`));
-        try {
-          const json = JSON.parse(body);
-          if (json && json.error) return reject(new Error(`${endpoint}: ${json.error}`));
-          resolve(json);
-        } catch (e) {
-          reject(new Error(`${endpoint}: invalid JSON`));
-        }
-      });
-    });
-    req.on('timeout', () => req.destroy(new Error(`${endpoint}: device did not answer within ${CONFIG.requestTimeoutMs / 1000} s`)));
-    req.on('error', reject);
-  });
+const device = createDevice({ host: CONFIG.host, user: CONFIG.user, pass: CONFIG.pass, timeoutMs: CONFIG.requestTimeoutMs });
+
+// The last answer of each polled endpoint, exactly as the controller sent it, kept in memory only.
+// scripts/capture.js reads these from /api/raw so test fixtures never cost the controller a request.
+const lastRaw = {};
+
+async function fetchDevice(endpoint) {
+  const json = await device.fetchJson(endpoint);
+  if (!endpoint.includes('?')) lastRaw[endpoint] = { t: Date.now(), body: json };
+  return json;
 }
 
 // ---------- polling ----------
@@ -117,14 +75,15 @@ async function pollReg() {
     const reg = await fetchDevice('regParams');
     markOnline();
 
-    const versions = { settings: reg.settingsVer, editable: reg.editableParamsVer };
+    const { values, versions } = Model.parseRegParams(reg);
     const versionsChanged = state.versions &&
       (versions.settings !== state.versions.settings || versions.editable !== state.versions.editable);
     state.versions = versions;
 
-    const valuesChanged = JSON.stringify(reg.curr) !== JSON.stringify(state.values);
-    state.values = reg.curr;
-    recordSample(reg.curr);
+    const valuesChanged = JSON.stringify(values) !== JSON.stringify(state.values);
+    state.values = values;
+    regLog.write(Date.now(), values);
+    recordSample(values);
 
     if (versionsChanged) await pollEdit(false);
     if (valuesChanged || versionsChanged) publishState();
@@ -139,9 +98,7 @@ async function pollSys(reschedule = true) {
   try {
     const sys = await fetchDevice('sysParams');
     markOnline();
-    const info = {};
-    for (const k of SYS_FIELDS) if (k !== 'alarms') info[k] = sys[k];
-    const alarms = Array.isArray(sys.alarms) ? sys.alarms : [];
+    const { info, alarms } = Model.parseSysParams(sys);
     const changed = JSON.stringify([info, alarms]) !== JSON.stringify([state.info, state.alarms]);
     state.info = info;
     state.alarms = alarms;
@@ -157,31 +114,10 @@ async function pollEdit(reschedule = true) {
     const edit = await fetchDevice('editParams');
     markOnline();
 
-    // editableParams entries look like [paramNumber, ?, ?, min, max, step]; only some carry a step.
-    const steps = {};
-    for (const e of Object.values(edit.editableParams || {})) {
-      if (Array.isArray(e) && e.length >= 6 && e[5] > 0) steps[e[0]] = Math.round(e[5] * 1000) / 1000;
-    }
-
-    const settings = {};
-    for (const [num, p] of Object.entries(edit.data || {})) {
-      if (!p || !p.name) continue;
-      if (settings[p.name]) {
-        // Same name under two parameter numbers: a write by name would be ambiguous.
-        settings[p.name].ambiguous = true;
-        settings[p.name].writable = false;
-        continue;
-      }
-      const s = {
-        num: Number(num), value: p.value, min: p.minv, max: p.maxv, unit: p.unit,
-        editable: p.edit, step: steps[num] || 1,
-      };
-      s.writable = isWritable(s);
-      settings[p.name] = s;
-    }
+    const { settings, live } = Model.parseEditParams(edit, { readOnly: CONFIG.readOnly });
     const changed = JSON.stringify(settings) !== JSON.stringify(state.settings);
     state.settings = settings;
-    const liveChanged = updateLive(edit.informationParams || {});
+    const liveChanged = updateLive(live);
     if ((changed || liveChanged) && reschedule) publishState();
   } catch (e) {
     markOffline(e);
@@ -189,67 +125,64 @@ async function pollEdit(reschedule = true) {
   if (reschedule) setTimeout(pollEdit, CONFIG.editIntervalMs);
 }
 
-// Entries are [visible, [[value, unit, kind]]]; numbers often arrive as strings like "33.8".
-function parseLiveEntry(entry) {
-  const list = Array.isArray(entry) ? entry[1] : entry && entry.value;
-  const first = Array.isArray(list) ? list[0] : null;
-  if (!Array.isArray(first)) return null;
-  const n = typeof first[0] === 'string' && first[0].trim() !== '' ? Number(first[0]) : first[0];
-  return { v: Number.isNaN(n) ? first[0] : n, unit: first[1] };
-}
-
-function updateLive(raw) {
+function updateLive(parsed) {
   const now = Date.now();
   const live = {};
-  const changes = {};
-  for (const [id, entry] of Object.entries(raw)) {
-    const parsed = parseLiveEntry(entry);
-    if (!parsed) continue;
+  let moved = false;
+  for (const [id, l] of Object.entries(parsed)) {
     const prev = state.live && state.live[id];
-    const moved = !prev || prev.v !== parsed.v;
-    live[id] = { ...parsed, changedAt: moved ? (prev ? now : null) : prev.changedAt };
-    if (moved) changes[id] = parsed.v;
+    const changed = !prev || prev.v !== l.v;
+    live[id] = { ...l, changedAt: changed ? (prev ? now : null) : prev.changedAt };
+    if (changed) moved = true;
   }
   state.live = live;
-  logLive(now, changes);
-  return Object.keys(changes).length > 0;
+  liveLog.write(now, Object.fromEntries(Object.entries(live).map(([id, l]) => [id, l.v])));
+  return moved;
 }
 
-// Every live value goes to a daily file: one full snapshot, then only what changed. The chart
-// history keeps just a few of them; this log is for working out what the rest mean.
-let liveLogDay = null;
-
-function logLive(now, changes) {
-  const day = new Date(now).toISOString().slice(0, 10);
-  const newDay = day !== liveLogDay;
-  if (!newDay && !Object.keys(changes).length) return;
-  const line = newDay
-    ? { t: now, full: Object.fromEntries(Object.entries(state.live).map(([id, l]) => [id, l.v])) }
-    : { t: now, c: changes };
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    fs.appendFileSync(path.join(DATA_DIR, `info-${day}.jsonl`), `${JSON.stringify(line)}\n`);
-    if (newDay) pruneLiveLogs(now);
-    liveLogDay = day;
-  } catch (e) {
-    console.warn(`could not write live value log: ${e.message}`);
+// Raw API values go to daily files: one full snapshot per day, then only what changed.
+// info-<day>.jsonl holds every live value (editParams.informationParams), reg-<day>.jsonl every
+// regParams value. The chart history keeps only a few of them; these logs are the full record,
+// used to check what a value means before the page relies on it (see scripts/find-flags.js).
+function dailyLog(prefix) {
+  let day = null;
+  let last = null;
+  const pattern = new RegExp(`^${prefix}-(\\d{4}-\\d{2}-\\d{2})\\.jsonl$`);
+  return {
+    write(now, values) {
+      const today = new Date(now).toISOString().slice(0, 10);
+      const newDay = today !== day;
+      let line;
+      if (newDay || !last) {
+        line = { t: now, full: values };
+      } else {
+        const c = {};
+        for (const [k, v] of Object.entries(values)) if (JSON.stringify(v) !== JSON.stringify(last[k])) c[k] = v;
+        for (const k of Object.keys(last)) if (!(k in values)) c[k] = null;
+        if (!Object.keys(c).length) return;
+        line = { t: now, c };
+      }
+      try {
+        fs.mkdirSync(DATA_DIR, { recursive: true });
+        fs.appendFileSync(path.join(DATA_DIR, `${prefix}-${today}.jsonl`), `${JSON.stringify(line)}\n`);
+        if (newDay) prune(now);
+        day = today;
+        last = values;
+      } catch (e) {
+        console.warn(`could not write ${prefix} log: ${e.message}`);
+      }
+    },
+  };
+  function prune(now) {
+    const oldest = new Date(now - CONFIG.infoLogDays * 86400000).toISOString().slice(0, 10);
+    for (const f of fs.readdirSync(DATA_DIR)) {
+      const m = f.match(pattern);
+      if (m && m[1] < oldest) fs.unlinkSync(path.join(DATA_DIR, f));
+    }
   }
 }
-
-function pruneLiveLogs(now) {
-  const oldest = new Date(now - CONFIG.infoLogDays * 86400000).toISOString().slice(0, 10);
-  for (const f of fs.readdirSync(DATA_DIR)) {
-    const m = f.match(/^info-(\d{4}-\d{2}-\d{2})\.jsonl$/);
-    if (m && m[1] < oldest) fs.unlinkSync(path.join(DATA_DIR, f));
-  }
-}
-
-// Only plain numeric settings with a real range are exposed for editing. Settings without a
-// range are bitfields (e.g. HDWSETTINGS), addresses or one-shot actions (FactorySetup,
-// MODTestrun, alarm reset) that must not be driven from a number box.
-function isWritable(s) {
-  return !CONFIG.readOnly && s.editable && typeof s.value === 'number' && s.max > s.min;
-}
+const liveLog = dailyLog('info');
+const regLog = dailyLog('reg');
 
 // ---------- writing a setting ----------
 
@@ -395,18 +328,7 @@ async function restoreSnapshot(id, names) {
 // ---------- history ----------
 
 function recordSample(curr) {
-  const v = {};
-  for (const k of HISTORY_KEYS) if (typeof curr[k] === 'number') v[k] = Math.round(curr[k] * 100) / 100;
-  for (const k of HISTORY_SETTINGS) {
-    const s = state.settings && state.settings[k];
-    if (s && typeof s.value === 'number') v[k] = s.value;
-  }
-  for (const id of HISTORY_LIVE) {
-    const l = state.live && state.live[id];
-    if (!l) continue;
-    if (typeof l.v === 'number') v[`i${id}`] = l.v;
-    else if (l.v === 'on' || l.v === 'off') v[`i${id}`] = l.v === 'on' ? 1 : 0;
-  }
+  const v = Model.buildSample(curr, state.settings, state.live);
   const now = Date.now();
   const last = history[history.length - 1];
   // Skip identical readings unless a minute has passed, so flat stretches stay cheap.
@@ -416,6 +338,24 @@ function recordSample(curr) {
   const cutoff = now - CONFIG.historyHours * 3600 * 1000;
   while (history.length && history[0].t < cutoff) history.shift();
   broadcast('sample', sample);
+  updateAnalysis();
+}
+
+// Runs and defrosts derived from the history by lib/model.js. The page draws its defrost bands,
+// run markers and cycle list from this one object.
+let analysis = null;
+let analysisJson = '';
+
+function computeAnalysis() {
+  return Model.analyze(history, { settings: state.settings, alarms: state.alarms });
+}
+
+function updateAnalysis() {
+  analysis = computeAnalysis();
+  const json = JSON.stringify(analysis);
+  if (json === analysisJson) return;
+  analysisJson = json;
+  broadcast('analysis', analysis);
 }
 
 function loadHistory() {
@@ -503,14 +443,22 @@ const server = http.createServer((req, res) => {
     res.write('retry: 3000\n\n');
     res.write(`event: version\ndata: ${JSON.stringify({ v: uiVersion })}\n\n`);
     res.write(`event: state\ndata: ${JSON.stringify(state)}\n\n`);
+    res.write(`event: analysis\ndata: ${analysisJson || JSON.stringify(computeAnalysis())}\n\n`);
     clients.add(res);
     const ping = setInterval(() => res.write(': ping\n\n'), 25000);
     req.on('close', () => { clearInterval(ping); clients.delete(res); });
     return;
   }
 
+  if (url.pathname === '/model.js') {
+    // The copy this server process loaded, so the page always runs the same model as the server.
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end(MODEL_JS);
+  }
   if (url.pathname === '/api/state') return sendJson(res, state);
   if (url.pathname === '/api/history') return sendJson(res, history);
+  if (url.pathname === '/api/analysis') return sendJson(res, analysis || computeAnalysis());
+  if (url.pathname === '/api/raw') return sendJson(res, lastRaw);
   if (url.pathname === '/api/param') return handleParamWrite(req, res);
   if (url.pathname === '/api/snapshots') return handleSnapshots(req, res);
   if (url.pathname === '/api/snapshots/restore') return handleRestore(req, res);
