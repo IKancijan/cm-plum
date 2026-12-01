@@ -45,6 +45,25 @@ Rules it follows:
   those defrosts and at no other time, and are now recorded. Once confirmed on the panel, one of
   them can replace this rule (`DEFROST_FLAG` in `lib/model.js`).
 
+## Heating curve view
+
+`/curve` is a heating curve page for Circuit 2, linked from the Circuit 2 details on the dashboard.
+It's built from hourly averages kept in
+`data/hourly.jsonl` for 90 days: outdoor temperature, the controller's calculated flow temperature
+(live value #62, checked against the panel), the measured flow and Room 2, plus the curve settings
+in force.
+
+- Each stretch of hours with the same settings gets a colour and a line fitted to its hours. The
+  line is drawn only over the outdoor range those hours saw.
+- A second chart shows Room 2 against outdoor, with the comfort and eco setpoints. That's the
+  relationship the controller manual's tuning rules are about (quoted below the charts).
+- The manual shows the curve only as a chart, and no formula tried fits the recorded #62. So a
+  "what-if" line for new curve/shift values appears only once the recorded data supports one: at
+  least two curve/shift settings, each with 24 h of data over a 3 °C outdoor range, and a model
+  that reproduces every one of them within 0.5 °C.
+- Settings are shown there read-only; "Change" opens the dashboard's editor for that setting
+  (`/#edit=<name>`), so every change goes through the same checks.
+
 ## Recordings and test data
 
 Besides `history.json` (24 h of chart samples), the server writes daily logs to `DATA_DIR`, kept

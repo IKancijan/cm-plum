@@ -20,8 +20,6 @@ const SERIES = [
 // Hidden until switched on, to keep the phone chart readable.
 const DEFAULT_HIDDEN = ['TempBuforUp', 'Circuit2thermostatTemp', 'Circuit1thermostat', 'Circuit3thermostatTemp'];
 
-// Circuit mode values (CircuitNWorkState, 0–3). Labels follow the ecoMAX panel convention.
-const WORK_STATE = { 0: 'Off', 1: 'Comfort', 2: 'Eco', 3: 'Schedule' };
 const WORK_STATE_HINT = {
   0: 'The circuit stays cold',
   1: 'Holds the comfort room temperature',
@@ -34,7 +32,6 @@ const RANGE_KEY = 'econet.range';
 const LIMITS_PREF = 'econet.limits';
 const HIDDEN_PREF = 'econet.hidden';
 const DAY_MS = 24 * 3600000;
-const C = ' °C';     // keeps the unit on the same line as its number
 
 let state = null;
 let hist = [];
@@ -66,74 +63,8 @@ function isWritable(name) {
   return !!(s && s.writable && state.online);
 }
 
-// ---------- human-readable parameter names ----------
-
-const LABELS = {
-  HDWTSetPoint: 'Hot water target',
-  HDWTSetPointDownHist: 'Hot water reheat hysteresis',
-  BuforsetPoint: 'Buffer tank target',
-  BuforSetTempDownHist: 'Buffer reheat hysteresis',
-  CirculationTempStart: 'Circulation start temperature',
-  CirculationTimework: 'Circulation run time',
-  CirculationTimestop: 'Circulation pause time',
-  HeatSourceTempInc: 'Heat source boost for circuits',
-  HeatSourceTempIncBuffer: 'Heat source boost for buffer',
-  timeBeetwenHeatingCooling: 'Heating / cooling changeover delay',
-  SummerOn: 'Summer mode on above',
-  SummerOff: 'Summer mode off below',
-  MODT4hmax: 'Heating allowed up to (outdoor)',
-  MODdT1SH: 'Heat pump heating hysteresis',
-  MODdT1SC: 'Heat pump cooling hysteresis',
-  MODT4hmin: 'Heating allowed down to (outdoor)',
-};
-
-const CIRCUIT_LABELS = {
-  WorkState: 'mode',
-  ComfortTemp: 'comfort temperature',
-  EcoTemp: 'eco temperature',
-  BaseTemp: 'base flow temperature',
-  DownHist: 'hysteresis',
-  TempReduction: 'temperature reduction',
-  MinSetTemp: 'min flow temperature',
-  MaxSetTemp: 'max flow temperature',
-  MinSetTempFloor: 'min flow temperature',
-  MaxSetTempFloor: 'max flow temperature',
-  MinSetTempRad: 'min flow temperature',
-  MaxSetTempRad: 'max flow temperature',
-  CurveFloor: 'heating curve',
-  Curveshift: 'heating curve shift',
-  MixerCoolBaseTemp: 'cooling base temperature',
-};
-
-function paramLabel(name) {
-  if (LABELS[name]) return LABELS[name];
-  let m = name.match(/^Circuit(\d)(.+)$/);
-  if (m && CIRCUIT_LABELS[m[2]]) return `Circuit ${m[1]} ${CIRCUIT_LABELS[m[2]]}`;
-  m = name.match(/^Mixer(\d)valveopeningtime$/);
-  if (m) return `Mixer ${m[1]} valve opening time`;
-  return name;
-}
-
-function paramUnit(name) {
-  if (/WorkState|Curve/.test(name)) return '';
-  if (/valveopeningtime/.test(name)) return 's';
-  if (/Temp|SetPoint|Hist|Summer|^MODT4/.test(name)) return '°C';
-  return '';
-}
-
-function fmtParam(name, value) {
-  if (value == null) return '—';
-  if (/WorkState$/.test(name)) return WORK_STATE[value] || String(value);
-  const unit = paramUnit(name);
-  const num = typeof value === 'number' ? +value.toFixed(2) : value;
-  return unit ? `${num} ${unit}` : String(num);
-}
-
 // ---------- formatting ----------
 
-const fmtTemp = (v, digits = 1) => (v == null ? '—' : `${v.toFixed(digits)}${C}`);
-const fmtTime = (t) => new Date(t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const fmtDateTime = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function fmtAgo(t) {
   const s = Math.max(0, Math.round((Date.now() - t) / 1000));
@@ -157,27 +88,6 @@ function parseDeviceDate(s) {
 
 // Sentence-case a label mid-sentence, leaving names such as "Circuit 2" alone.
 const lowerFirst = (s) => (/^(Circuit|Mixer|PUMP|MOD|HP)/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
-
-// ---------- DOM helpers ----------
-
-const $ = (id) => document.getElementById(id);
-const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-
-// Replace a node's markup only when it changed, so focus, scroll and animations survive pushes.
-function setHTML(node, html) {
-  if (node.dataset.html === html) return false;
-  node.innerHTML = html;
-  node.dataset.html = html;
-  return true;
-}
-
-function svgEl(tag, attrs) {
-  const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
-  for (const [k, v] of Object.entries(attrs || {})) node.setAttribute(k, v);
-  return node;
-}
-
-const cssVar = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
 // Water temperature to colour along the thermal ramp (0 to 55 °C).
 let rampCache = null;
@@ -487,6 +397,7 @@ const LIVE_LABELS = {
   202: 'Water outlet',              // = MODwateroutlettemp
   203: 'Water inlet',               // = MODwaterinlettemp
   212: 'PUMP_i water pump',
+  62: 'Circuit 2 calculated flow temp',
 };
 const LIVE_UNITS = { 141: 'Hz' };
 
@@ -769,12 +680,6 @@ function activeSeries(samples) {
   return SERIES.filter((s) => samples.some((p) => seriesValue(s, p.v[s.key]) != null));
 }
 
-function niceStep(span, target) {
-  const raw = span / target;
-  const mag = 10 ** Math.floor(Math.log10(raw));
-  const norm = raw / mag;
-  return (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
-}
 
 // Path through the given points, starting a new segment across gaps in the data.
 function linePath(points, x, y) {
@@ -854,16 +759,6 @@ function renderChart() {
   showAt(hoverIndex != null ? Math.min(hoverIndex, samples.length - 1) : null);
 }
 
-function drawYGrid(svg, frame, y, lo, hi, step, fmt) {
-  const { m, iw } = frame;
-  for (let val = lo; val <= hi + 1e-9; val += step) {
-    const yy = Math.round(y(val)) + 0.5;
-    svg.append(svgEl('line', { class: Math.abs(val - lo) < 1e-9 ? 'base' : 'grid', x1: m.left, x2: m.left + iw, y1: yy, y2: yy }));
-    const t = svgEl('text', { class: 'tick', x: m.left - 7, y: yy + 4, 'text-anchor': 'end' });
-    t.textContent = fmt(val);
-    svg.append(t);
-  }
-}
 
 function drawXTicks(svg, frame, yText) {
   const { tMin, tMax, x, iw } = frame;
@@ -1401,7 +1296,19 @@ function nodeSheet(id) {
     + `<ul class="set-list">${modeUI ? '' : setRow(p('WorkState'), 'Mode')}${setRow(p('ComfortTemp'), 'Comfort room temperature')}${setRow(p('EcoTemp'), 'Eco room temperature')}
       ${setRow(p('BaseTemp'), 'Base flow temperature')}${setRow(firstSetting(p('MinSetTempFloor'), p('MinSetTemp'), p('MinSetTempRad')), 'Min flow temperature')}
       ${setRow(firstSetting(p('MaxSetTempFloor'), p('MaxSetTemp'), p('MaxSetTempRad')), 'Max flow temperature')}
-      ${setRow(p('CurveFloor'), 'Heating curve')}${setRow(p('Curveshift'), 'Curve shift')}</ul>`];
+      ${setRow(p('CurveFloor'), 'Heating curve')}${setRow(p('Curveshift'), 'Curve shift')}</ul>
+      ${n === 2 ? '<p class="sheet-link"><a class="btn slim" href="/curve">Heating curve</a> Flow and room temperature against outdoor, from the recorded hours.</p>' : ''}`];
+}
+
+// /#edit=<setting> (linked from the heating curve page) opens the edit sheet for that setting
+// once the settings have arrived, so all changes go through the one editor and its checks.
+let pendingEdit = (window.location.hash.match(/^#edit=(\w+)$/) || [])[1] || null;
+function openPendingEdit() {
+  if (!pendingEdit || !state || !state.settings) return;
+  const name = pendingEdit;
+  pendingEdit = null;
+  try { window.history.replaceState(null, '', window.location.pathname); } catch { /* keep the hash */ }
+  if (isWritable(name)) openEdit(name);
 }
 
 function openNode(id) {
@@ -1804,6 +1711,7 @@ function connect() {
     if (state.lastPollAt) lastPollAt = state.lastPollAt;
     render();
     if (state.updatedAt) pulse();
+    openPendingEdit();
   });
 
   es.addEventListener('status', (ev) => {

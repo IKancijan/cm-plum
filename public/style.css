@@ -457,6 +457,7 @@ td.num, th.num { text-align: right; }
 .set-list li { border-bottom: 1px solid var(--rule); }
 .set-row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 0; min-height: 52px; background: none; border: 0; text-align: left; }
 button.set-row { cursor: pointer; }
+a.set-row { color: inherit; text-decoration: none; }
 .set-row .lbl { flex: 1; min-width: 0; }
 .set-row .lbl small { display: block; color: var(--ink-3); font-size: 0.8rem; }
 .set-row .v { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -531,3 +532,25 @@ button.set-row { cursor: pointer; }
   .verdict { font-size: 1.35rem; }
   .totals b { font-size: 1.1rem; }
 }
+
+/* Heating curve page (/curve) */
+.page-curve { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 32px); }
+.curve-block { margin-top: 8px; }
+.sheet-link { margin-top: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--ink-2); font-size: 0.9rem; }
+.curve-title { font-size: 1.15rem; margin: 18px 0 6px; }
+.curve-block svg { display: block; width: 100%; }
+.curve-block svg + .chart-sub { margin-bottom: 12px; }
+.curve-groups { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.curve-groups li { display: grid; grid-template-columns: 12px 1fr; gap: 10px; align-items: start; }
+.curve-groups i { width: 12px; height: 12px; border-radius: 50%; background: var(--c); margin-top: 5px; }
+.curve-groups b { font-family: var(--f-display); font-weight: 600; margin-right: 8px; }
+.curve-groups span { color: var(--ink-3); font-size: 0.85rem; font-variant-numeric: tabular-nums; }
+.curve-groups p { margin: 2px 0 0; color: var(--ink-2); font-size: 0.9rem; font-variant-numeric: tabular-nums; }
+.curve-groups small { display: block; color: var(--ink-3); font-size: 0.8rem; margin-top: 2px; }
+.curve-whatif { margin: 14px 0; }
+.curve-whatif p { margin: 4px 0; font-size: 0.92rem; }
+.curve-inputs { display: flex; flex-wrap: wrap; gap: 14px; margin: 6px 0; }
+.curve-inputs label { display: flex; align-items: center; gap: 8px; color: var(--ink-2); }
+.curve-inputs input { width: 6.5em; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
+.curve-rules { color: var(--ink-2); font-size: 0.92rem; max-width: 70ch; }
+.curve-rules ul { padding-left: 18px; }
