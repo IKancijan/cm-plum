@@ -21,6 +21,7 @@ const CONFIG = {
   requestTimeoutMs: 30000,
   historyHours: 24,
   infoLogDays: 14,
+  hourlyDays: 90,               // hourly summaries for the heating curve view
   readOnly: process.env.READONLY === '1',
   // Extra hostnames (besides localhost and IP addresses) allowed to change settings,
   // e.g. "raspberrypi.local,heatpump.lan". Comma-separated, case-insensitive.
@@ -30,6 +31,7 @@ const CONFIG = {
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
+const HOURLY_FILE = path.join(DATA_DIR, 'hourly.jsonl');
 const CHANGES_LOG = path.join(DATA_DIR, 'changes.log');
 const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 
@@ -339,6 +341,60 @@ function recordSample(curr) {
   while (history.length && history[0].t < cutoff) history.shift();
   broadcast('sample', sample);
   updateAnalysis();
+  closeHours(now);
+}
+
+// ---------- hourly summaries (heating curve view) ----------
+// One line per completed hour in data/hourly.jsonl, kept CONFIG.hourlyDays. Built by
+// Model.hourlySummary from the 24 h history; on the first run every complete hour already in
+// history is written, so the view has a day of data straight away.
+
+let hourly = loadHourly();
+let hourlyPrunedDay = null;
+
+function loadHourly() {
+  try {
+    const cutoff = Date.now() - CONFIG.hourlyDays * 86400000;
+    return fs.readFileSync(HOURLY_FILE, 'utf8').split('\n').filter(Boolean)
+      .map((l) => { try { return JSON.parse(l); } catch { return null; } })
+      .filter((h) => h && h.t >= cutoff)
+      .sort((a, b) => a.t - b.t);
+  } catch {
+    return [];
+  }
+}
+
+function closeHours(now) {
+  const currentHour = Math.floor(now / Model.HOUR_MS) * Model.HOUR_MS;
+  const lastWritten = hourly.length ? hourly[hourly.length - 1].t : -Infinity;
+  const from = Math.max(lastWritten + Model.HOUR_MS, history.length ? history[0].t : currentHour);
+  if (from >= currentHour) return;
+  const fresh = Model.hourlySummary(history, state.settings, { from, to: currentHour }).filter((h) => h.t > lastWritten);
+  if (!fresh.length) return;
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.appendFileSync(HOURLY_FILE, fresh.map((h) => `${JSON.stringify(h)}\n`).join(''));
+  } catch (e) {
+    console.warn(`could not write hourly summary: ${e.message}`);
+    return;
+  }
+  hourly.push(...fresh);
+  for (const h of fresh) broadcast('hourly', h);
+  pruneHourly(now);
+}
+
+function pruneHourly(now) {
+  const day = new Date(now).toISOString().slice(0, 10);
+  if (day === hourlyPrunedDay) return;
+  hourlyPrunedDay = day;
+  const cutoff = now - CONFIG.hourlyDays * 86400000;
+  if (!hourly.length || hourly[0].t >= cutoff) return;
+  hourly = hourly.filter((h) => h.t >= cutoff);
+  try {
+    fs.writeFileSync(HOURLY_FILE, hourly.map((h) => `${JSON.stringify(h)}\n`).join(''));
+  } catch (e) {
+    console.warn(`could not prune hourly summary: ${e.message}`);
+  }
 }
 
 // Runs and defrosts derived from the history by lib/model.js. The page draws its defrost bands,
@@ -459,6 +515,7 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/history') return sendJson(res, history);
   if (url.pathname === '/api/analysis') return sendJson(res, analysis || computeAnalysis());
   if (url.pathname === '/api/raw') return sendJson(res, lastRaw);
+  if (url.pathname === '/api/hourly') return sendJson(res, hourly);
   if (url.pathname === '/api/param') return handleParamWrite(req, res);
   if (url.pathname === '/api/snapshots') return handleSnapshots(req, res);
   if (url.pathname === '/api/snapshots/restore') return handleRestore(req, res);

@@ -109,6 +109,33 @@
           <summary>Show as table</summary>
           <div class="scroll"><table id="historyTable"></table></div>
         </details>
+
+        <div class="curve-block" id="curveBlock">
+          <h3 class="curve-title">Heating curve, Circuit 2</h3>
+          <p class="panel-lede">Hourly averages against the outdoor temperature. Each colour is a stretch with the same curve settings; the line through a colour is fitted to its hours, over the outdoor range it actually saw.</p>
+          <div class="chart-card">
+            <svg id="curveSvg" aria-hidden="true"></svg>
+            <p class="chart-sub" id="curveSub"></p>
+            <svg id="roomSvg" aria-hidden="true"></svg>
+            <p class="chart-sub" id="roomSub"></p>
+          </div>
+          <ul class="curve-groups" id="curveGroups"></ul>
+          <div class="curve-whatif" id="curveWhatIf"></div>
+          <ul class="set-list" id="curveSettings"></ul>
+          <details class="table-view">
+            <summary>Tuning rules from the controller manual</summary>
+            <div class="curve-rules">
+              <p>Guidelines: floor heating 0.2 to 0.8; low temperature heating 0.8 to 1.6. The curve "should be selected experimentally by changing it in several day intervals."</p>
+              <ul>
+                <li>If room temperature rises as the outside temperature drops, the heating curve is too high.</li>
+                <li>If room temperature also drops as the outside temperature drops, the heating curve is too low.</li>
+                <li>If room temperature is right during frost but too low in warmer weather, increase the heating curve shift and decrease the heating curve.</li>
+                <li>If room temperature is too low during frost but too high in warmer weather, decrease the heating curve shift and increase the heating curve.</li>
+              </ul>
+              <p class="quiet small">HPCU360iCMP technical instructions, section 11.12, p.20.</p>
+            </div>
+          </details>
+        </div>
       </section>
 
       <!-- Cycles -->

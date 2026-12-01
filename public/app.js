@@ -217,6 +217,7 @@ function render() {
   renderLiveTable();
   renderCycles();
   renderChart();
+  renderCurve();
   refreshSheet();
   if ($('snapCompare').dataset.open) renderSnapDiff();
 }
@@ -487,6 +488,7 @@ const LIVE_LABELS = {
   202: 'Water outlet',              // = MODwateroutlettemp
   203: 'Water inlet',               // = MODwaterinlettemp
   212: 'PUMP_i water pump',
+  62: 'Circuit 2 calculated flow temp',
 };
 const LIVE_UNITS = { 141: 'Hz' };
 
@@ -851,6 +853,7 @@ function renderChart() {
 
   renderLimitSummary(samples, limitSeries, limitDef, events);
   renderSampleSize(samples);
+  renderCurve();
   showAt(hoverIndex != null ? Math.min(hoverIndex, samples.length - 1) : null);
 }
 
@@ -1180,6 +1183,196 @@ function renderHistoryTable(samples, series) {
   const head = `<tr><th>Time</th>${series.map((s) => `<th class="num">${esc(s.label)} (°C)</th>`).join('')}<th class="num">Compressor (Hz)</th><th class="num">PUMP_i</th></tr>`;
   $('historyTable').innerHTML = `<thead>${head}</thead><tbody>${rows.join('')}</tbody>`;
 }
+
+// ---------- heating curve (Circuit 2) ----------
+// Hourly summaries from the server (data/hourly.jsonl), grouped and fitted by lib/model.js.
+// Only measurements are drawn; a what-if line appears only once deriveCurveModel accepts a model.
+
+let hourlyData = [];
+let curveCache = '';
+let whatIf = null; // { curve, shift } typed by the user
+const GROUP_COLORS = ['--s-c2', '--s-outdoor', '--s-buffer', '--s-c3', '--s-hp', '--s-c1', '--s-dhw'];
+const fmtSigned = (v, d = 1) => `${v >= 0 ? '+' : '−'}${Math.abs(v).toFixed(d)}`;
+
+function groupLabel(g) {
+  if (!g.set) return 'Settings not recorded';
+  return `Curve ${g.set.Circuit2CurveFloor}, shift ${g.set.Circuit2Curveshift > 0 ? '+' : ''}${g.set.Circuit2Curveshift}`;
+}
+
+function scatterFrame(svgId, W, H, xs, ys) {
+  const svg = $(svgId);
+  svg.replaceChildren();
+  svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+  svg.setAttribute('height', H);
+  const m = { left: 36, right: 12, top: 10, bottom: 26 };
+  const iw = W - m.left - m.right;
+  const ih = H - m.top - m.bottom;
+  let x0 = Math.min(...xs); let x1 = Math.max(...xs);
+  if (x1 - x0 < 4) { const c = (x0 + x1) / 2; x0 = c - 2; x1 = c + 2; }
+  let y0 = Math.min(...ys); let y1 = Math.max(...ys);
+  if (y1 - y0 < 2) { const c = (y0 + y1) / 2; y0 = c - 1; y1 = c + 1; }
+  const xs_ = niceStep(x1 - x0, narrowScreen() ? 4 : 6);
+  const ys_ = niceStep(y1 - y0, 4);
+  x0 = Math.floor(x0 / xs_) * xs_; x1 = Math.ceil(x1 / xs_) * xs_;
+  y0 = Math.floor(y0 / ys_) * ys_; y1 = Math.ceil(y1 / ys_) * ys_;
+  const x = (v) => m.left + ((v - x0) / (x1 - x0)) * iw;
+  const y = (v) => m.top + (1 - (v - y0) / (y1 - y0)) * ih;
+  drawYGrid(svg, { m, iw }, y, y0, y1, ys_, (v) => `${+v.toFixed(1)}°`);
+  for (let v = x0; v <= x1 + 1e-9; v += xs_) {
+    const t = svgEl('text', { class: 'tick', x: x(v), y: H - 8, 'text-anchor': 'middle' });
+    t.textContent = `${+v.toFixed(1)}°`;
+    svg.append(t);
+  }
+  return { svg, x, y, x0, x1, y0, y1 };
+}
+const narrowScreen = () => ($('curveBlock').clientWidth || 600) < 520;
+
+function drawFit(fr, fit, color, dashed) {
+  if (!fit) return;
+  fr.svg.append(svgEl('line', {
+    x1: fr.x(fit.xMin), y1: fr.y(fit.a + fit.b * fit.xMin), x2: fr.x(fit.xMax), y2: fr.y(fit.a + fit.b * fit.xMax),
+    stroke: color, 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-dasharray': dashed ? '5 4' : 'none',
+  }));
+}
+
+function renderCurve() {
+  if (!$('curveBlock') || !isShown('p-trend')) return;
+  const set = Object.fromEntries(M.CURVE_SETTINGS.map((k) => [k, setting(k)]));
+  const sig = JSON.stringify([hourlyData.length, hourlyData.length && hourlyData[hourlyData.length - 1].t, set, whatIf, $('curveBlock').clientWidth,
+    setting('Circuit2MinSetTempFloor'), setting('Circuit2MaxSetTempFloor'), M.CURVE_SETTINGS.map((k) => isWritable(k))]);
+  if (sig === curveCache) return;
+  curveCache = sig;
+
+  const groups = M.curveGroups(hourlyData);
+  const usable = (h) => h.cover >= M.MIN_COVER && h.out != null;
+  const pts = groups.flatMap((g) => g.hours.filter(usable));
+  // Newest group gets Circuit 2's colour; older ones the next colours back in time.
+  groups.forEach((g, k) => { g.color = cssVar(GROUP_COLORS[(groups.length - 1 - k) % GROUP_COLORS.length]); });
+
+  const W = $('curveBlock').querySelector('.chart-card').clientWidth - 20;
+  if (pts.length < 2 || W <= 0) {
+    $('curveSvg').replaceChildren(); $('roomSvg').replaceChildren();
+    $('curveSub').textContent = `Not enough hourly data yet (${pts.length} hour${pts.length === 1 ? '' : 's'}). A point is added every hour.`;
+    $('roomSub').textContent = '';
+    setHTML($('curveGroups'), ''); setHTML($('curveWhatIf'), '');
+    renderCurveSettings();
+    return;
+  }
+
+  const current = M.CURVE_SETTINGS.every((k) => typeof set[k] === 'number') ? set : null;
+  const model = M.deriveCurveModel(groups, current);
+  const minF = setting('Circuit2MinSetTempFloor');
+  const maxF = setting('Circuit2MaxSetTempFloor');
+  const clamp = (v) => Math.min(maxF != null ? maxF : Infinity, Math.max(minF != null ? minF : -Infinity, v));
+
+  // Flow: target (filled) and actual flow (ring) per hour, fitted target line per group.
+  const flowYs = pts.flatMap((h) => [h.target, h.flow]).filter((v) => v != null);
+  const xs = pts.map((h) => h.out);
+  let wi = null;
+  if (model.ok && whatIf) {
+    const line = model.line(whatIf.curve, whatIf.shift);
+    wi = { a: line.a, b: line.b };
+    const xmin = Math.min(...xs); const xmax = Math.max(...xs);
+    flowYs.push(clamp(wi.a + wi.b * xmin), clamp(wi.a + wi.b * xmax));
+  }
+  const fr = scatterFrame('curveSvg', W, 220, xs, flowYs);
+  for (const g of groups) {
+    for (const h of g.hours.filter(usable)) {
+      if (h.flow != null) fr.svg.append(svgEl('circle', { cx: fr.x(h.out), cy: fr.y(h.flow), r: 3, fill: 'none', stroke: g.color, 'stroke-opacity': 0.6 }));
+      if (h.target != null) fr.svg.append(svgEl('circle', { cx: fr.x(h.out), cy: fr.y(h.target), r: 3.2, fill: g.color }));
+    }
+    drawFit(fr, g.fit.target, g.color, false);
+  }
+  if (wi) {
+    const n = 24;
+    let d = '';
+    for (let i = 0; i <= n; i++) {
+      const xo = fr.x0 + ((fr.x1 - fr.x0) * i) / n;
+      d += `${i ? 'L' : 'M'}${fr.x(xo).toFixed(1)},${fr.y(clamp(wi.a + wi.b * xo)).toFixed(1)}`;
+    }
+    fr.svg.append(svgEl('path', { d, fill: 'none', stroke: cssVar('--ink'), 'stroke-width': 2, 'stroke-dasharray': '6 4' }));
+  }
+  $('curveSub').textContent = 'Flow temperature (°C) against outdoor (°C). Filled dot: the controller\'s calculated flow temperature (#62). Ring: the measured Circuit 2 flow.'
+    + (wi ? ' Dashed: the what-if setting.' : '');
+
+  // Room 2 against outdoor, with the latest group's comfort and eco setpoints.
+  const roomPts = pts.filter((h) => h.room != null);
+  const last = groups[groups.length - 1];
+  if (roomPts.length >= 2) {
+    const refs = last.set ? [last.set.Circuit2ComfortTemp, last.set.Circuit2EcoTemp] : [];
+    const rr = scatterFrame('roomSvg', W, 160, roomPts.map((h) => h.out), [...roomPts.map((h) => h.room), ...refs]);
+    refs.forEach((v, i) => {
+      rr.svg.append(svgEl('line', { class: 'lim', x1: rr.x(rr.x0), x2: rr.x(rr.x1), y1: rr.y(v), y2: rr.y(v) }));
+      const t = svgEl('text', { class: 'limtxt', x: rr.x(rr.x0) + 4, y: rr.y(v) - 4 });
+      t.textContent = `${i ? 'Eco' : 'Comfort'} ${v}°`;
+      rr.svg.append(t);
+    });
+    for (const g of groups) {
+      for (const h of g.hours.filter((x) => usable(x) && x.room != null)) rr.svg.append(svgEl('circle', { cx: rr.x(h.out), cy: rr.y(h.room), r: 3.2, fill: g.color }));
+      drawFit(rr, g.fit.room, g.color, false);
+    }
+    $('roomSub').textContent = 'Room 2 (°C) against outdoor (°C), with the comfort and eco room setpoints.';
+  } else {
+    $('roomSvg').replaceChildren();
+    $('roomSub').textContent = 'No Room 2 readings yet.';
+  }
+
+  // Per-group summary: settings, time span, fitted target line and how the room moved.
+  const day = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  setHTML($('curveGroups'), [...groups].reverse().map((g) => {
+    const f = g.fit.target;
+    const r = g.fit.room;
+    const span = f ? `outdoor ${f.xMin.toFixed(1)} to ${f.xMax.toFixed(1)}${C}` : '';
+    const lines = [];
+    if (f) lines.push(`Calculated flow ≈ ${f.a.toFixed(1)} ${f.b >= 0 ? '+' : '−'} ${Math.abs(f.b).toFixed(2)} × outdoor (${f.n} h, ${span}, typically within ${f.rms.toFixed(1)}${C})`);
+    if (r && f) lines.push(`Room 2 moved ${fmtSigned(-r.b, 2)}${C} per 1${C} drop outdoors`);
+    const note = g.setFrom === 'current' ? '<small>Settings for these hours weren\'t recorded; shown with the settings read now.</small>' : '';
+    return `<li style="--c:${g.color}"><i></i><div><b>${esc(groupLabel(g))}</b><span>${day(g.from)} to ${day(g.to)}</span>
+      ${lines.map((l) => `<p>${esc(l)}</p>`).join('')}${note}</div></li>`;
+  }).join(''));
+
+  // What-if: only with a model the recorded data supports.
+  if (model.ok) {
+    const cs = state.settings.Circuit2CurveFloor;
+    const ss = state.settings.Circuit2Curveshift;
+    const cur = whatIf || { curve: set.Circuit2CurveFloor, shift: set.Circuit2Curveshift };
+    setHTML($('curveWhatIf'), `<p><b>What-if</b> ${model.exact ? 'Fitted exactly from the recorded settings, with no spare setting to cross-check it.' : 'Checked against every recorded setting.'}</p>
+      <div class="curve-inputs">
+        ${model.varies.curve ? `<label>Curve <input type="number" id="wiCurve" min="${cs.min}" max="${cs.max}" step="${cs.step}" value="${cur.curve}"></label>` : ''}
+        ${model.varies.shift ? `<label>Shift <input type="number" id="wiShift" min="${ss.min}" max="${ss.max}" step="${ss.step}" value="${cur.shift}"></label>` : ''}
+      </div>
+      <p class="quiet small">Only what the recorded data varied can be changed here${minF != null && maxF != null ? `; the line is clamped to the ${minF} to ${maxF}${C} min/max flow` : ''}.</p>`);
+  } else {
+    setHTML($('curveWhatIf'), `<p class="quiet small">No what-if line yet: ${esc(model.reason)}.</p>`);
+  }
+  renderCurveSettings();
+}
+
+function renderCurveSettings() {
+  setHTML($('curveSettings'), [
+    setRow('Circuit2CurveFloor', 'Heating curve'),
+    setRow('Circuit2Curveshift', 'Heating curve shift'),
+    setRow('Circuit2ComfortTemp', 'Comfort room temperature'),
+    setRow('Circuit2EcoTemp', 'Eco room temperature'),
+    setRow('Circuit2MinSetTempFloor', 'Min flow temperature'),
+    setRow('Circuit2MaxSetTempFloor', 'Max flow temperature'),
+  ].join(''));
+}
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.id !== 'wiCurve' && ev.target.id !== 'wiShift') return;
+  const c = $('wiCurve');
+  const s = $('wiShift');
+  whatIf = {
+    curve: c ? Number(c.value) : setting('Circuit2CurveFloor'),
+    shift: s ? Number(s.value) : setting('Circuit2Curveshift'),
+  };
+  if (!Number.isFinite(whatIf.curve) || !Number.isFinite(whatIf.shift)) return;
+  const focus = ev.target.id;
+  renderCurve();
+  const el = $(focus);
+  if (el) { el.focus(); const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* number inputs */ } }
+});
 
 // ---------- compressor cycles ----------
 // Runs, their causes and defrosts come from the server's analysis (lib/model.js analyze).
@@ -1747,7 +1940,7 @@ function setTab(t, { scroll = true } = {}) {
   if (location.hash.slice(1) !== t) {
     try { window.history.replaceState(null, '', `#${t}`); } catch { /* file:// or sandboxed */ }
   }
-  if (t === 'trend') renderChart();
+  if (t === 'trend') { renderChart(); renderCurve(); }
   if (scroll && !wide.matches) window.scrollTo({ top: 0 });
 }
 
@@ -1822,6 +2015,13 @@ function connect() {
     renderNow();
     renderCycles();
     renderChart();
+  });
+
+  es.addEventListener('hourly', (ev) => {
+    const h = JSON.parse(ev.data);
+    if (hourlyData.length && h.t <= hourlyData[hourlyData.length - 1].t) return;
+    hourlyData.push(h);
+    if (state) renderCurve();
   });
 
   es.addEventListener('sample', (ev) => {
@@ -1913,6 +2113,7 @@ async function init() {
   try {
     hist = await (await fetch('/api/history')).json();
     serverAnalysis = await (await fetch('/api/analysis')).json();
+    hourlyData = await (await fetch('/api/hourly')).json();
   } catch { /* history is a nice-to-have; live data still flows */ }
   connect();
 
