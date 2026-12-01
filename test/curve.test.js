@@ -147,3 +147,16 @@ test('manualCurveFlow is null outside the chart', () => {
   assert.equal(M.manualCurveFlow(manual.shape, 1, -40), null);
   assert.equal(M.manualCurveFlow(null, 1, 0), null);
 });
+
+test('recorded day: #62 runs parallel to the manual\'s 0.3 line, as the manual says the shift does', { skip: !has('logs/history.json') && 'history fixture not captured' }, () => {
+  // Curve 0.3, shift +9 on 24-25 Nov. "Parallel" means the gap above the manual line is the same
+  // on the cold and the warm side of the recorded outdoor range.
+  const gaps = load('logs/history.json')
+    .filter((p) => typeof p.v.TempWthr === 'number' && p.v.i62 > 0)
+    .map((p) => ({ out: p.v.TempWthr, gap: p.v.i62 - M.manualCurveFlow(manual.shape, 0.3, p.v.TempWthr) }));
+  const mean = (a) => a.reduce((s, g) => s + g.gap, 0) / a.length;
+  const cold = mean(gaps.filter((g) => g.out < 8.5));
+  const warm = mean(gaps.filter((g) => g.out > 12));
+  assert.ok(Math.abs(cold - warm) < 0.5, `cold ${cold.toFixed(2)} vs warm ${warm.toFixed(2)}`);
+  assert.ok(Math.abs(mean(gaps) - 10.2) < 0.3, `mean gap ${mean(gaps).toFixed(2)}`);
+});
