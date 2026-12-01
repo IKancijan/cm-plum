@@ -30,6 +30,8 @@ test('the heating curve lives on its own page, not in the Trend tab', () => {
   assert.ok(!/curveBlock|curveSvg/.test(html), 'index.html still has curve markup');
   assert.ok(!/function renderCurve\b/.test(app), 'app.js still renders the curve');
   assert.match(app, /href="\/curve"/, 'the Circuit 2 sheet links to /curve');
+  assert.match(curveHtml, /id="manualSvg"/, 'the manual\'s chart is on /curve');
+  assert.match(curveJs, /\/manual-curves\.json/);
 });
 
 test('settings are changed only through the dashboard editor', () => {
