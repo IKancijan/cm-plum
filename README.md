@@ -47,7 +47,8 @@ Rules it follows:
 
 ## Heating curve view
 
-The Trend tab ends with a heating curve view for Circuit 2. It's built from hourly averages kept in
+`/curve` is a heating curve page for Circuit 2, linked from the Circuit 2 details on the dashboard.
+It's built from hourly averages kept in
 `data/hourly.jsonl` for 90 days: outdoor temperature, the controller's calculated flow temperature
 (live value #62, checked against the panel), the measured flow and Room 2, plus the curve settings
 in force.
@@ -60,6 +61,8 @@ in force.
   "what-if" line for new curve/shift values appears only once the recorded data supports one: at
   least two curve/shift settings, each with 24 h of data over a 3 °C outdoor range, and a model
   that reproduces every one of them within 0.5 °C.
+- Settings are shown there read-only; "Change" opens the dashboard's editor for that setting
+  (`/#edit=<name>`), so every change goes through the same checks.
 
 ## Recordings and test data
 

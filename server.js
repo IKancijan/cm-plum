@@ -454,6 +454,9 @@ function broadcast(event, data) {
 const STATIC = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
+  '/curve': ['curve.html', 'text/html; charset=utf-8'],
+  '/curve.js': ['curve.js', 'text/javascript; charset=utf-8'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 // Bundled web fonts, so the dashboard needs no outside requests. Font files never change
@@ -468,7 +471,7 @@ try {
 // (e.g. after git pull), and reload themselves when it differs from what they loaded.
 function uiFingerprint() {
   const h = crypto.createHash('sha1');
-  for (const f of ['index.html', 'app.js', 'style.css']) {
+  for (const f of ['index.html', 'app.js', 'ui.js', 'curve.html', 'curve.js', 'style.css']) {
     try { h.update(fs.readFileSync(path.join(PUBLIC_DIR, f))); } catch { /* missing file: still hashes the rest */ }
   }
   return h.digest('hex').slice(0, 12);

@@ -457,6 +457,7 @@ td.num, th.num { text-align: right; }
 .set-list li { border-bottom: 1px solid var(--rule); }
 .set-row { width: 100%; display: flex; align-items: center; gap: 12px; padding: 12px 0; min-height: 52px; background: none; border: 0; text-align: left; }
 button.set-row { cursor: pointer; }
+a.set-row { color: inherit; text-decoration: none; }
 .set-row .lbl { flex: 1; min-width: 0; }
 .set-row .lbl small { display: block; color: var(--ink-3); font-size: 0.8rem; }
 .set-row .v { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -532,9 +533,11 @@ button.set-row { cursor: pointer; }
   .totals b { font-size: 1.1rem; }
 }
 
-/* Heating curve view */
-.curve-block { margin-top: 28px; }
-.curve-title { font-size: 1.25rem; margin-bottom: 4px; }
+/* Heating curve page (/curve) */
+.page-curve { padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 32px); }
+.curve-block { margin-top: 8px; }
+.sheet-link { margin-top: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--ink-2); font-size: 0.9rem; }
+.curve-title { font-size: 1.15rem; margin: 18px 0 6px; }
 .curve-block svg { display: block; width: 100%; }
 .curve-block svg + .chart-sub { margin-bottom: 12px; }
 .curve-groups { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
