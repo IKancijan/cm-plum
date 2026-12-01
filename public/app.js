@@ -35,6 +35,7 @@ const DAY_MS = 24 * 3600000;
 
 let state = null;
 let hist = [];
+let histComplete = false; // false until the whole 24 h history has loaded
 let rangeHours = readRange();
 let limitKey = readPref(LIMITS_PREF, 'TempCWU');
 let hidden = new Set(readJsonPref(HIDDEN_PREF, DEFAULT_HIDDEN));
@@ -566,9 +567,9 @@ function renderScrub(m) {
   $('scrubWin').style.width = `${Math.max(0, r - l)}%`;
   $('scrubShadeL').style.cssText = `left:0;width:${l}%`;
   $('scrubShadeR').style.cssText = `left:${r}%;right:0`;
-  $('scrubLabel').textContent = viewEnd == null
+  $('scrubLabel').textContent = (viewEnd == null
     ? `Last ${fmtDuration(to - from)}`
-    : `${fmtTime(from)} to ${fmtTime(to)}, ${fmtDuration(to - from)}`;
+    : `${fmtTime(from)} to ${fmtTime(to)}, ${fmtDuration(to - from)}`) + (histComplete ? '' : ' (loading earlier hours…)');
   $('scrubNow').hidden = viewEnd == null;
   for (const [id, t] of [['scrubL', from], ['scrubR', to]]) {
     const h = $(id);
@@ -1027,7 +1028,9 @@ function showAt(i) {
 
 function renderSampleSize(samples) {
   const n = (k) => k.toLocaleString();
-  $('sampleSize').textContent = `${n(samples.length)} samples in this view, ${n(hist.length)} recorded in the last 24\u00a0h.`;
+  $('sampleSize').textContent = histComplete
+    ? `${n(samples.length)} samples in this view, ${n(hist.length)} recorded in the last 24\u00a0h.`
+    : `${n(samples.length)} samples in this view; loading the rest of the last 24\u00a0h…`;
 }
 
 function renderLimitSummary(samples, limitSeries, limitDef, events) {
@@ -1756,6 +1759,17 @@ function connect() {
 
 // ---------- wiring ----------
 
+// The older part of the 24 h history, fetched after the first render and put in front.
+async function loadOlderHistory() {
+  try {
+    const to = hist.length ? hist[0].t : Date.now();
+    const older = await (await fetch(`/api/history?to=${to}`)).json();
+    if (Array.isArray(older)) hist = [...older.filter((p) => !hist.length || p.t < hist[0].t), ...hist];
+  } catch { /* the visible window still works; the rest loads on the next page load */ }
+  histComplete = true;
+  if (state) { renderNow(); renderChart(); refreshSheet(); }
+}
+
 async function init() {
   document.addEventListener('click', (ev) => {
     if (!ev.target.isConnected || ev.target.closest('#sheet')) return;
@@ -1818,11 +1832,17 @@ async function init() {
 
   setTab(location.hash.slice(1) || 'now', { scroll: false });
   loadSnapshots();
+  // History in two steps: the time range on screen first, so the page is usable quickly on a
+  // phone, then the rest of the 24 h in the background (the scrubber overview, 24 h view and
+  // sparklines fill in when it arrives).
   try {
-    hist = await (await fetch('/api/history')).json();
+    const from = Date.now() - viewSpan - 60000;
+    hist = await (await fetch(`/api/history?from=${from}`)).json();
+    histComplete = viewSpan >= DAY_MS;
     serverAnalysis = await (await fetch('/api/analysis')).json();
   } catch { /* history is a nice-to-have; live data still flows */ }
   connect();
+  if (!histComplete) loadOlderHistory();
 
   // Keep "x s ago" labels and running durations fresh between pushes
   setInterval(() => { if (state) renderStatus(); }, 1000);
