@@ -459,6 +459,7 @@ const STATIC = {
   '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/curve': ['curve.html', 'text/html; charset=utf-8'],
   '/curve.js': ['curve.js', 'text/javascript; charset=utf-8'],
+  '/manual-curves.json': ['manual-curves.json', 'application/json'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 // Bundled web fonts, so the dashboard needs no outside requests. Font files never change

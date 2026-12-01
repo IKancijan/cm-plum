@@ -115,3 +115,35 @@ test('recorded day: #62 follows outdoor at about −0.35 °C per °C', { skip: !
   assert.equal(groups[0].setFrom, 'current', 'the fixture day predates recording the curve settings');
   assert.equal(M.deriveCurveModel(groups, groups[0].set).ok, false);
 });
+
+// ---------- the manual's chart (public/manual-curves.json) ----------
+
+const manual = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'public', 'manual-curves.json'), 'utf8'));
+
+test('manual chart: 17 curves 0.2 to 3.4, all starting at outdoor 20 °C / flow 20 °C', () => {
+  assert.deepEqual(manual.curves, [0.2, 0.4, 0.6, 0.8, 1, 1.2, 1.4, 1.6, 1.8, 2, 2.2, 2.4, 2.6, 2.8, 3, 3.2, 3.4]);
+  assert.deepEqual(manual.shape[0], [20, 0]);
+  for (const k of manual.curves) assert.equal(M.manualCurveFlow(manual.shape, k, 20), 20);
+});
+
+test('manual chart: every line rises steadily as it gets colder', () => {
+  for (let i = 1; i < manual.shape.length; i++) {
+    assert.ok(manual.shape[i][0] < manual.shape[i - 1][0], 'outdoor descending');
+    assert.ok(manual.shape[i][1] > manual.shape[i - 1][1], `shape rises at ${manual.shape[i][0]} °C`);
+  }
+});
+
+test('manual chart: the traced 1.0 line passes through the manual\'s own red example dots', () => {
+  assert.equal(manual.check.curve, 1);
+  assert.equal(manual.check.points.length, 4);
+  for (const [out, flow] of manual.check.points) {
+    const got = M.manualCurveFlow(manual.shape, 1, out);
+    assert.ok(Math.abs(got - flow) <= 0.5, `at ${out} °C: traced ${got.toFixed(2)}, dot ${flow}`);
+  }
+});
+
+test('manualCurveFlow is null outside the chart', () => {
+  assert.equal(M.manualCurveFlow(manual.shape, 1, 25), null);
+  assert.equal(M.manualCurveFlow(manual.shape, 1, -40), null);
+  assert.equal(M.manualCurveFlow(null, 1, 0), null);
+});

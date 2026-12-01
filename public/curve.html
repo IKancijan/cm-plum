@@ -22,6 +22,14 @@
     <div class="banners"><div class="banner warn" id="offlineBanner" role="status" hidden></div></div>
 
     <main class="curve-block" id="curveBlock">
+      <h2 class="curve-title first">Heating curves from the controller manual</h2>
+      <div class="chart-card">
+        <svg id="manualSvg" aria-hidden="true"></svg>
+        <p class="chart-sub" id="manualSub"></p>
+      </div>
+      <p class="manual-now" id="manualNow"></p>
+
+      <h2 class="curve-title">Recorded hours</h2>
       <p class="panel-lede">Hourly averages against the outdoor temperature. Each colour is a stretch with the same curve settings; the line through a colour is fitted to its hours, over the outdoor range it actually saw.</p>
       <div class="chart-card">
         <svg id="curveSvg" aria-hidden="true"></svg>
