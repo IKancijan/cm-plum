@@ -34,6 +34,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 const DATA_DIR = process.env.DATA_DIR ? path.resolve(process.env.DATA_DIR) : path.join(__dirname, 'data');
 const HISTORY_FILE = path.join(DATA_DIR, 'history.json');
 const HOURLY_FILE = path.join(DATA_DIR, 'hourly.jsonl');
+const HOURLY_DELETED_FILE = path.join(DATA_DIR, 'hourly-deleted.jsonl'); // removed hours, kept for undo by hand
 const CHANGES_LOG = path.join(DATA_DIR, 'changes.log');
 const SNAPSHOT_DIR = path.join(DATA_DIR, 'snapshots');
 
@@ -53,6 +54,7 @@ const state = {
   settings: null,
   live: null,         // id -> { v, unit, changedAt } from editParams.informationParams
   versions: null,
+  readOnly: CONFIG.readOnly, // the page hides changing and deleting when true
 };
 
 let history = loadHistory();
@@ -353,6 +355,18 @@ function recordSample(curr) {
 
 let hourly = loadHourly();
 let hourlyPrunedDay = null;
+// The newest hour ever written, including hours deleted since. closeHours starts after it, so a
+// deleted stretch that is still in the 24 h history isn't written again an hour later.
+let hourlyWrittenUntil = Math.max(hourly.length ? hourly[hourly.length - 1].t : -Infinity, newestDeletedHour());
+
+function newestDeletedHour() {
+  try {
+    return fs.readFileSync(HOURLY_DELETED_FILE, 'utf8').split('\n').filter(Boolean)
+      .reduce((m, l) => { try { return Math.max(m, JSON.parse(l).t); } catch { return m; } }, -Infinity);
+  } catch {
+    return -Infinity;
+  }
+}
 
 function loadHourly() {
   try {
@@ -368,7 +382,7 @@ function loadHourly() {
 
 function closeHours(now) {
   const currentHour = Math.floor(now / Model.HOUR_MS) * Model.HOUR_MS;
-  const lastWritten = hourly.length ? hourly[hourly.length - 1].t : -Infinity;
+  const lastWritten = Math.max(hourly.length ? hourly[hourly.length - 1].t : -Infinity, hourlyWrittenUntil);
   const from = Math.max(lastWritten + Model.HOUR_MS, history.length ? history[0].t : currentHour);
   if (from >= currentHour) return;
   const fresh = Model.hourlySummary(history, state.settings, { from, to: currentHour }).filter((h) => h.t > lastWritten);
@@ -381,8 +395,26 @@ function closeHours(now) {
     return;
   }
   hourly.push(...fresh);
+  hourlyWrittenUntil = Math.max(hourlyWrittenUntil, fresh[fresh.length - 1].t);
   for (const h of fresh) broadcast('hourly', h);
   pruneHourly(now);
+}
+
+// Removes the hourly summaries with from <= t < to (one settings stretch on the /curve page).
+// The removed lines are appended to hourly-deleted.jsonl first, so they can be put back by hand.
+function deleteHourly(from, to) {
+  if (CONFIG.readOnly) throw httpError(403, 'The dashboard is read-only.');
+  if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from) throw httpError(400, 'Give a time range: from < to.');
+  const removed = hourly.filter((h) => h.t >= from && h.t < to);
+  if (!removed.length) throw httpError(404, 'No recorded hours in that range.');
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.appendFileSync(HOURLY_DELETED_FILE, removed.map((h) => `${JSON.stringify({ ...h, deletedAt: Date.now() })}\n`).join(''));
+  hourly = hourly.filter((h) => !(h.t >= from && h.t < to));
+  fs.writeFileSync(HOURLY_FILE, hourly.map((h) => `${JSON.stringify(h)}\n`).join(''));
+  hourlyWrittenUntil = Math.max(hourlyWrittenUntil, removed[removed.length - 1].t);
+  logChange(`hourly: deleted ${removed.length} hour(s) from ${new Date(removed[0].t).toISOString()} to ${new Date(removed[removed.length - 1].t).toISOString()} (kept in hourly-deleted.jsonl)`);
+  broadcast('hourly-changed', { count: hourly.length });
+  return { deleted: removed.length, remaining: hourly.length };
 }
 
 function pruneHourly(now) {
@@ -533,6 +565,13 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/api/param') return handleParamWrite(req, res);
   if (url.pathname === '/api/snapshots') return handleSnapshots(req, res);
   if (url.pathname === '/api/snapshots/restore') return handleRestore(req, res);
+  if (url.pathname === '/api/hourly/delete') {
+    if (!trustedPost(req, res)) return;
+    return handle(res, async () => {
+      const { from, to } = await readJson(req, 1000);
+      return deleteHourly(Number(from), Number(to));
+    });
+  }
   const snap = url.pathname.match(/^\/api\/snapshots\/([^/]+)$/);
   if (snap) return handle(res, () => readSnapshot(snap[1]));
 

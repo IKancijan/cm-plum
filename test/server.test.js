@@ -52,9 +52,23 @@ function get(port, urlPath, headers = {}) {
     req.on('error', reject);
   });
 }
+function post(port, urlPath, body, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const data = JSON.stringify(body);
+    const req = http.request({ host: '127.0.0.1', port, path: urlPath, method: 'POST', headers: { Host: `127.0.0.1:${port}`, 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data), ...headers } }, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }));
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
 const json = (r) => JSON.parse((r.headers['content-encoding'] === 'gzip' ? zlib.gunzipSync(r.body) : r.body).toString('utf8'));
 
-test('server: gzip, history slices and allowed endpoints only', async (t) => {
+test('server: gzip, history slices, deleting hourly stretches, allowed endpoints only', async (t) => {
   const seen = [];
   const controller = fakeController(seen);
   const devicePort = await listen(controller);
@@ -111,6 +125,26 @@ test('server: gzip, history slices and allowed endpoints only', async (t) => {
   }
   const events = await get(port, '/events', { 'Accept-Encoding': 'gzip' });
   assert.equal(events.headers['content-encoding'], undefined, 'the live stream must not be buffered');
+
+  // Deleting a stretch of hourly summaries (the /curve page's Delete).
+  // The server wrote the complete hours of the 2 h history to hourly.jsonl at its first sample.
+  let hourly = [];
+  for (let i = 0; i < 20 && hourly.length < 1; i++) { await sleepMs(500); hourly = json(await get(port, '/api/hourly')); }
+  assert.ok(hourly.length >= 1, 'hourly summaries written from the history');
+  const range = { from: hourly[0].t, to: hourly[hourly.length - 1].t + 3600000 };
+  const refused = await post(port, '/api/hourly/delete', range, { 'Content-Type': 'text/plain' });
+  assert.equal(refused.status, 403, 'only trusted JSON posts may delete');
+  const del = await post(port, '/api/hourly/delete', range);
+  assert.equal(del.status, 200, del.body);
+  assert.equal(JSON.parse(del.body).deleted, hourly.length);
+  assert.deepEqual(json(await get(port, '/api/hourly')), []);
+  const kept = fs.readFileSync(path.join(dataDir, 'hourly-deleted.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual(kept.map((h) => h.t), hourly.map((h) => h.t), 'deleted hours are kept for undo');
+  assert.match(fs.readFileSync(path.join(dataDir, 'changes.log'), 'utf8'), /hourly: deleted/);
+  // The deleted hours are still in the 24 h history; the next polls must not write them again.
+  await sleepMs(6000);
+  assert.deepEqual(json(await get(port, '/api/hourly')), [], 'deleted hours stay deleted');
+  assert.equal((await post(port, '/api/hourly/delete', range)).status, 404, 'nothing left to delete');
 
   // The server only ever asked the controller for allowed endpoints.
   assert.ok(seen.length > 0, 'the server polled the fake controller');
