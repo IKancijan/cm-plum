@@ -196,27 +196,46 @@ function renderManual() {
   setHTML($('manualNow'), parts.join(' · '));
 }
 
+// Which settings stretches the recorded charts show: the last two (default, so the current settings
+// sit next to the previous ones), all of them, or the ones picked in the list (keyed by start time).
+let groupView = 'last2';
+let groupPicked = new Set();
+// Deleting a stretch: which one is asking for confirmation, and the last result.
+let deleteAsk = null;
+let deleteMsg = '';
+const groupShown = (g, k, n) => (groupView === 'all' ? true : groupView === 'last2' ? k >= n - 2 : groupPicked.has(g.from));
+// A fitted line needs the stretch to cover some outdoor range; over 1 °C a slope means nothing.
+const fitDrawable = (f) => f && f.n >= 3 && f.xMax - f.xMin >= M.MIN_GROUP_SPAN;
+
 function renderCurve() {
   renderManual();
   if (!state) return;
   const set = Object.fromEntries(M.CURVE_SETTINGS.map((k) => [k, setting(k)]));
-  const sig = JSON.stringify([hourlyData.length, hourlyData.length && hourlyData[hourlyData.length - 1].t, set, whatIf, $('curveBlock').clientWidth,
+  const sig = JSON.stringify([hourlyData.length, hourlyData.length && hourlyData[hourlyData.length - 1].t, set, whatIf, $('curveBlock').clientWidth, groupView, [...groupPicked], deleteAsk, deleteMsg, state.readOnly,
     setting('Circuit2MinSetTempFloor'), setting('Circuit2MaxSetTempFloor'), M.CURVE_SETTINGS.map((k) => isWritable(k))]);
   if (sig === curveCache) return;
   curveCache = sig;
 
   const groups = M.curveGroups(hourlyData);
   const usable = (h) => h.cover >= M.MIN_COVER && h.out != null;
-  const pts = groups.flatMap((g) => g.hours.filter(usable));
   // Newest group gets Circuit 2's colour; older ones the next colours back in time.
-  groups.forEach((g, k) => { g.color = cssVar(GROUP_COLORS[(groups.length - 1 - k) % GROUP_COLORS.length]); });
+  groups.forEach((g, k) => {
+    g.color = cssVar(GROUP_COLORS[(groups.length - 1 - k) % GROUP_COLORS.length]);
+    g.shown = groupShown(g, k, groups.length);
+  });
+  const shown = groups.filter((g) => g.shown);
+  const pts = shown.flatMap((g) => g.hours.filter(usable));
+  for (const b of document.querySelectorAll('[data-groupview]')) b.setAttribute('aria-pressed', String(b.dataset.groupview === groupView));
 
   const W = $('curveBlock').querySelector('.chart-card').clientWidth - 20;
   if (pts.length < 2 || W <= 0) {
     $('curveSvg').replaceChildren(); $('roomSvg').replaceChildren();
-    $('curveSub').textContent = `Not enough hourly data yet (${pts.length} hour${pts.length === 1 ? '' : 's'}). A point is added every hour.`;
+    $('curveSub').textContent = shown.length < groups.length && groups.some((g) => g.hours.some(usable))
+      ? 'Nothing selected to show. Pick settings in the list below, or choose All.'
+      : `Not enough hourly data yet (${pts.length} hour${pts.length === 1 ? '' : 's'}). A point is added every hour.`;
     $('roomSub').textContent = '';
-    setHTML($('curveGroups'), ''); setHTML($('curveWhatIf'), '');
+    renderGroupList(groups);
+    setHTML($('curveWhatIf'), '');
     renderCurveSettings();
     return;
   }
@@ -238,12 +257,12 @@ function renderCurve() {
     flowYs.push(clamp(wi.a + wi.b * xmin), clamp(wi.a + wi.b * xmax));
   }
   const fr = scatterFrame('curveSvg', W, 220, xs, flowYs);
-  for (const g of groups) {
+  for (const g of shown) {
     for (const h of g.hours.filter(usable)) {
       if (h.flow != null) fr.svg.append(svgEl('circle', { cx: fr.x(h.out), cy: fr.y(h.flow), r: 3, fill: 'none', stroke: g.color, 'stroke-opacity': 0.6 }));
       if (h.target != null) fr.svg.append(svgEl('circle', { cx: fr.x(h.out), cy: fr.y(h.target), r: 3.2, fill: g.color }));
     }
-    drawFit(fr, g.fit.target, g.color, false);
+    if (fitDrawable(g.fit.target)) drawFit(fr, g.fit.target, g.color, false);
   }
   if (wi) {
     const n = 24;
@@ -257,9 +276,9 @@ function renderCurve() {
   $('curveSub').textContent = 'Flow temperature (°C) against outdoor (°C). Filled dot: the controller\'s calculated flow temperature (#62). Ring: the measured Circuit 2 flow.'
     + (wi ? ' Dashed: the what-if setting.' : '');
 
-  // Room 2 against outdoor, with the latest group's comfort and eco setpoints.
+  // Room 2 against outdoor, with the latest shown group's comfort and eco setpoints.
   const roomPts = pts.filter((h) => h.room != null);
-  const last = groups[groups.length - 1];
+  const last = shown[shown.length - 1];
   if (roomPts.length >= 2) {
     const refs = last.set ? [last.set.Circuit2ComfortTemp, last.set.Circuit2EcoTemp] : [];
     const rr = scatterFrame('roomSvg', W, 160, roomPts.map((h) => h.out), [...roomPts.map((h) => h.room), ...refs]);
@@ -269,9 +288,9 @@ function renderCurve() {
       t.textContent = `${i ? 'Eco' : 'Comfort'} ${v}°`;
       rr.svg.append(t);
     });
-    for (const g of groups) {
+    for (const g of shown) {
       for (const h of g.hours.filter((x) => usable(x) && x.room != null)) rr.svg.append(svgEl('circle', { cx: rr.x(h.out), cy: rr.y(h.room), r: 3.2, fill: g.color }));
-      drawFit(rr, g.fit.room, g.color, false);
+      if (fitDrawable(g.fit.room)) drawFit(rr, g.fit.room, g.color, false);
     }
     $('roomSub').textContent = 'Room 2 (°C) against outdoor (°C), with the comfort and eco room setpoints.';
   } else {
@@ -279,19 +298,7 @@ function renderCurve() {
     $('roomSub').textContent = 'No Room 2 readings yet.';
   }
 
-  // Per-group summary: settings, time span, fitted target line and how the room moved.
-  const day = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  setHTML($('curveGroups'), [...groups].reverse().map((g) => {
-    const f = g.fit.target;
-    const r = g.fit.room;
-    const span = f ? `outdoor ${f.xMin.toFixed(1)} to ${f.xMax.toFixed(1)}${C}` : '';
-    const lines = [];
-    if (f) lines.push(`Calculated flow ≈ ${f.a.toFixed(1)} ${f.b >= 0 ? '+' : '−'} ${Math.abs(f.b).toFixed(2)} × outdoor (${f.n} h, ${span}, typically within ${f.rms.toFixed(1)}${C})`);
-    if (r && f) lines.push(`Room 2 moved ${fmtSigned(-r.b, 2)}${C} per 1${C} drop outdoors`);
-    const note = g.setFrom === 'current' ? '<small>Settings for these hours weren\'t recorded; shown with the settings read now.</small>' : '';
-    return `<li style="--c:${g.color}"><i></i><div><b>${esc(groupLabel(g))}</b><span>${day(g.from)} to ${day(g.to)}</span>
-      ${lines.map((l) => `<p>${esc(l)}</p>`).join('')}${note}</div></li>`;
-  }).join(''));
+  renderGroupList(groups);
 
   // What-if: only with a model the recorded data supports.
   if (model.ok) {
@@ -309,6 +316,78 @@ function renderCurve() {
   }
   renderCurveSettings();
 }
+
+// Per-group summary: settings, time span, fitted line and how the room moved. Each entry is a
+// toggle for showing that stretch in the charts.
+function renderGroupList(groups) {
+  const day = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  setHTML($('curveGroups'), [...groups].reverse().map((g) => {
+    const f = g.fit.target;
+    const r = g.fit.room;
+    const lines = [];
+    if (fitDrawable(f)) {
+      lines.push(`Calculated flow ≈ ${f.a.toFixed(1)} ${f.b >= 0 ? '+' : '−'} ${Math.abs(f.b).toFixed(2)} × outdoor (${f.n} h, outdoor ${f.xMin.toFixed(1)} to ${f.xMax.toFixed(1)}${C}, typically within ${f.rms.toFixed(1)}${C})`);
+      if (fitDrawable(r)) lines.push(`Room 2 moved ${fmtSigned(-r.b, 2)}${C} per 1${C} drop outdoors`);
+    } else if (f) {
+      lines.push(`${f.n} h over outdoor ${f.xMin.toFixed(1)} to ${f.xMax.toFixed(1)}${C}: too narrow a range for a line (needs ${M.MIN_GROUP_SPAN}${C})`);
+    } else {
+      lines.push(`${g.hours.length} h, not enough readings for a line`);
+    }
+    const note = g.setFrom === 'current' ? '<small>Settings for these hours weren\'t recorded; shown with the settings read now.</small>' : '';
+    let del = '';
+    if (!state.readOnly) {
+      del = deleteAsk === g.from
+        ? `<div class="grp-del-ask">Delete these ${g.hours.length} hour${g.hours.length === 1 ? '' : 's'}? They are moved to hourly-deleted.jsonl on the Pi.
+            <button type="button" class="btn slim danger" data-del-yes="${g.from}" data-del-to="${g.to}">Delete</button>
+            <button type="button" class="btn slim" data-del-no="1">Cancel</button></div>`
+        : `<button type="button" class="inline-link grp-del" data-del="${g.from}">Delete</button>`;
+    }
+    return `<li style="--c:${g.color}"${g.shown ? '' : ' class="off"'}><button type="button" class="grp" data-grp="${g.from}" aria-pressed="${g.shown}" aria-label="${g.shown ? 'Hide' : 'Show'} ${esc(groupLabel(g))}, ${day(g.from)}"><i></i></button>
+      <div><b>${esc(groupLabel(g))}</b><span>${day(g.from)} to ${day(g.to)}</span>
+      ${lines.map((l) => `<p>${esc(l)}</p>`).join('')}${note}${del}</div></li>`;
+  }).join('') + (deleteMsg ? `<li class="grp-msg"><p>${esc(deleteMsg)}</p></li>` : ''));
+}
+
+async function reloadHourly() {
+  try { hourlyData = await (await fetch('/api/hourly')).json(); } catch { /* keep what we have */ }
+  renderStatus();
+  renderCurve();
+}
+
+async function deleteGroup(from, to) {
+  deleteAsk = null;
+  deleteMsg = 'Deleting…';
+  renderCurve();
+  try {
+    const res = await fetch('/api/hourly/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to }) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+    deleteMsg = `Deleted ${data.deleted} hour${data.deleted === 1 ? '' : 's'}. They are in hourly-deleted.jsonl on the Pi if you need them back.`;
+  } catch (e) {
+    deleteMsg = `Not deleted: ${e.message}`;
+  }
+  await reloadHourly();
+}
+
+document.addEventListener('click', (ev) => {
+  const ask = ev.target.closest('[data-del]');
+  if (ask) { deleteAsk = Number(ask.dataset.del); deleteMsg = ''; renderCurve(); return; }
+  if (ev.target.closest('[data-del-no]')) { deleteAsk = null; renderCurve(); return; }
+  const yes = ev.target.closest('[data-del-yes]');
+  if (yes) { deleteGroup(Number(yes.dataset.delYes), Number(yes.dataset.delTo)); return; }
+  const view = ev.target.closest('[data-groupview]');
+  if (view) { groupView = view.dataset.groupview; renderCurve(); return; }
+  const btn = ev.target.closest('[data-grp]');
+  if (!btn) return;
+  const id = Number(btn.dataset.grp);
+  if (groupView !== 'custom') {
+    // Start the custom pick from what is on screen now.
+    groupPicked = new Set([...document.querySelectorAll('[data-grp][aria-pressed="true"]')].map((b) => Number(b.dataset.grp)));
+    groupView = 'custom';
+  }
+  if (groupPicked.has(id)) groupPicked.delete(id); else groupPicked.add(id);
+  renderCurve();
+});
 
 // Settings are changed on the dashboard, through its one editor and its range/step checks:
 // each row links to /#edit=<name>, which opens that editor.
@@ -387,6 +466,7 @@ function connect() {
     renderStatus();
     if (flipped) { curveCache = ''; renderCurve(); }
   });
+  es.addEventListener('hourly-changed', () => reloadHourly());
   es.addEventListener('hourly', (ev) => {
     const h = JSON.parse(ev.data);
     if (hourlyData.length && h.t <= hourlyData[hourlyData.length - 1].t) return;

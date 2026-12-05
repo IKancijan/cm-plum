@@ -61,6 +61,12 @@ in force.
   "what-if" line for new curve/shift values appears only once the recorded data supports one: at
   least two curve/shift settings, each with 24 h of data over a 3 °C outdoor range, and a model
   that reproduces every one of them within 0.5 °C.
+- By default the recorded charts show only the last two settings stretches; "All" shows every
+  stretch, and tapping one in the list shows or hides it. A fitted line is drawn only when a stretch
+  covers at least 3 °C of outdoor temperature.
+- "Delete" on a stretch removes its hours from `data/hourly.jsonl` after confirming on the page.
+  The removed lines are appended to `data/hourly-deleted.jsonl` (put them back by hand if needed),
+  the deletion is logged in `data/changes.log`, and it's unavailable with `READONLY=1`.
 - Settings are shown there read-only; "Change" opens the dashboard's editor for that setting
   (`/#edit=<name>`), so every change goes through the same checks.
 

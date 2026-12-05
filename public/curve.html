@@ -30,7 +30,11 @@
       <p class="manual-now" id="manualNow"></p>
 
       <h2 class="curve-title">Recorded hours</h2>
-      <p class="panel-lede">Hourly averages against the outdoor temperature. Each colour is a stretch with the same curve settings; the line through a colour is fitted to its hours, over the outdoor range it actually saw.</p>
+      <p class="panel-lede">Hourly averages against the outdoor temperature. Each colour is a stretch with the same curve settings; the line through a colour is fitted to its hours, over the outdoor range it actually saw (at least 3 °C). Tap a stretch in the list to show or hide it.</p>
+      <div class="seg group-seg" role="group" aria-label="Settings shown">
+        <button type="button" data-groupview="last2" aria-pressed="true">Last two settings</button>
+        <button type="button" data-groupview="all" aria-pressed="false">All</button>
+      </div>
       <div class="chart-card">
         <svg id="curveSvg" aria-hidden="true"></svg>
         <p class="chart-sub" id="curveSub"></p>
