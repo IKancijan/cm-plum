@@ -399,8 +399,10 @@ const LIVE_LABELS = {
   203: 'Water inlet',               // = MODwaterinlettemp
   212: 'PUMP_i water pump',
   62: 'Circuit 2 calculated flow temp',
+  142: 'Compressor load',           // the user's choice; unit not reported (0-14, rises with the compressor)
+  144: 'Fan speed',                 // panel Data scan register 16 (cm-dash econet-api-reference.md)
 };
-const LIVE_UNITS = { 141: 'Hz' };
+const LIVE_UNITS = { 141: 'Hz', 144: 'rpm' };
 
 const liveValue = (id) => (state && state.live && state.live[id] ? state.live[id].v : null);
 
@@ -419,7 +421,11 @@ function compressorClock() {
   const run = currentRun();
   let note = 'off';
   if (f > 0 && run.defrost) note = `defrosting for ${fmtDuration(Date.now() - run.defrost.start)}`;
-  else if (f > 0) note = run.open ? `running for ${run.open.beforeHistory ? 'over ' : ''}${fmtDuration(Date.now() - run.open.start)}` : 'running';
+  else if (f > 0) {
+    const ran = run.open ? Date.now() - run.open.start : 0;
+    // A run that began before the recorded history is at least this long; under a minute says nothing.
+    note = !run.open || (run.open.beforeHistory && ran < 60000) ? 'running' : `running for ${run.open.beforeHistory ? 'over ' : ''}${fmtDuration(ran)}`;
+  }
   else if (run.lastStopped && !run.open) note = `off for ${fmtDuration(Date.now() - run.lastStopped.stop)}`;
   return [`${f}\u00a0Hz`, note];
 }
@@ -431,6 +437,8 @@ function hpDetailRows() {
     ['Compressor clock', ...compressorClock()],
     ['PUMP_i water pump', pump === 'on' ? 'On' : pump === 'off' ? 'Off' : '—', `#${PUMP_I_FLAG}`],
     ['Valve', valve === 'dhw' ? 'Hot water' : valve === 'buf' ? 'Buffer' : '—', `#${VALVE_LIVE}`],
+    ['Compressor load', fmtLive(142, liveValue(142)), '#142, unit not reported'],
+    ['Fan speed', fmtLive(144, liveValue(144)), '#144, panel Data scan 16'],
   ];
 }
 
