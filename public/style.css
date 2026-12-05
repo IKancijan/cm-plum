@@ -554,3 +554,9 @@ a.set-row { color: inherit; text-decoration: none; }
 .curve-inputs input { width: 6.5em; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); font: inherit; font-variant-numeric: tabular-nums; }
 .curve-rules { color: var(--ink-2); font-size: 0.92rem; max-width: 70ch; }
 .curve-rules ul { padding-left: 18px; }
+.curve-title.first { margin-top: 4px; }
+.manual-now { margin: 10px 0 6px; font-size: 0.95rem; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.manual-now b { color: var(--ink); }
+.manual-now .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin: 0 4px 0 2px; vertical-align: -1px; }
+.manual-now .dot.target { background: var(--crit); }
+.manual-now .dot.flow { border: 2px solid var(--ink); box-sizing: border-box; }

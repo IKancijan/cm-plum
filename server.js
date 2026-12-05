@@ -8,9 +8,11 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
 
 const CONFIG = {
   host: process.env.ECONET_HOST || '192.168.1.180',
+  devicePort: Number(process.env.ECONET_PORT) || 80,
   user: process.env.ECONET_USER || 'admin',
   pass: process.env.ECONET_PASS || 'admin',
   port: Number(process.env.PORT) || 8080,
@@ -58,7 +60,7 @@ const clients = new Set();
 
 // ---------- device access ----------
 
-const device = createDevice({ host: CONFIG.host, user: CONFIG.user, pass: CONFIG.pass, timeoutMs: CONFIG.requestTimeoutMs });
+const device = createDevice({ host: CONFIG.host, port: CONFIG.devicePort, user: CONFIG.user, pass: CONFIG.pass, timeoutMs: CONFIG.requestTimeoutMs });
 
 // The last answer of each polled endpoint, exactly as the controller sent it, kept in memory only.
 // scripts/capture.js reads these from /api/raw so test fixtures never cost the controller a request.
@@ -457,6 +459,7 @@ const STATIC = {
   '/ui.js': ['ui.js', 'text/javascript; charset=utf-8'],
   '/curve': ['curve.html', 'text/html; charset=utf-8'],
   '/curve.js': ['curve.js', 'text/javascript; charset=utf-8'],
+  '/manual-curves.json': ['manual-curves.json', 'application/json'],
   '/style.css': ['style.css', 'text/css; charset=utf-8'],
 };
 // Bundled web fonts, so the dashboard needs no outside requests. Font files never change
@@ -511,11 +514,19 @@ const server = http.createServer((req, res) => {
 
   if (url.pathname === '/model.js') {
     // The copy this server process loaded, so the page always runs the same model as the server.
-    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-cache' });
-    return res.end(MODEL_JS);
+    return sendBody(res, 200, 'text/javascript; charset=utf-8', MODEL_JS, 'no-cache');
   }
   if (url.pathname === '/api/state') return sendJson(res, state);
-  if (url.pathname === '/api/history') return sendJson(res, history);
+  if (url.pathname === '/api/history') {
+    // ?from=&to= (ms) return a slice, so the page can load the visible window first.
+    const bound = (name, fallback) => {
+      const v = Number(url.searchParams.get(name));
+      return url.searchParams.has(name) && Number.isFinite(v) ? v : fallback;
+    };
+    const from = bound('from', -Infinity);
+    const to = bound('to', Infinity);
+    return sendJson(res, history.filter((s) => s.t >= from && s.t < to));
+  }
   if (url.pathname === '/api/analysis') return sendJson(res, analysis || computeAnalysis());
   if (url.pathname === '/api/raw') return sendJson(res, lastRaw);
   if (url.pathname === '/api/hourly') return sendJson(res, hourly);
@@ -529,8 +540,7 @@ const server = http.createServer((req, res) => {
   if (file) {
     fs.readFile(path.join(PUBLIC_DIR, file[0]), (err, buf) => {
       if (err) { res.writeHead(500); return res.end('read error'); }
-      res.writeHead(200, { 'Content-Type': file[1], 'Cache-Control': file[2] || 'no-cache' });
-      res.end(buf);
+      sendBody(res, 200, file[1], buf, file[2]);
     });
     return;
   }
@@ -540,8 +550,28 @@ const server = http.createServer((req, res) => {
 });
 
 function sendJson(res, data, status = 200) {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-  res.end(JSON.stringify(data));
+  sendBody(res, status, 'application/json', JSON.stringify(data), 'no-cache');
+}
+
+// Sends a body, gzipped when the browser accepts it and it's worth it. The 24 h history is about
+// 6.7 MB of JSON and gzips to about 0.16 MB, which matters on a phone over mobile data.
+// Already-compressed files (woff2 fonts) go as they are; the /events stream never comes here.
+const GZIP_MIN = 1024;
+function sendBody(res, status, type, body, cache) {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body);
+  const accepts = /\bgzip\b/.test((res.req && res.req.headers['accept-encoding']) || '');
+  const compressible = !/^font\//.test(type);
+  const headers = { 'Content-Type': type, 'Cache-Control': cache || 'no-cache' };
+  if (compressible) headers.Vary = 'Accept-Encoding';
+  if (!accepts || !compressible || buf.length < GZIP_MIN) {
+    res.writeHead(status, headers);
+    return res.end(buf);
+  }
+  zlib.gzip(buf, { level: 6 }, (err, gz) => {
+    if (err) { res.writeHead(status, headers); return res.end(buf); }
+    res.writeHead(status, { ...headers, 'Content-Encoding': 'gzip' });
+    res.end(gz);
+  });
 }
 
 // Only accept writes from this dashboard's own page: a JSON body (which other sites can't
